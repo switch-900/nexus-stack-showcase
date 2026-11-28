@@ -9,6 +9,12 @@ html,body{margin:0;height:100%;overflow:hidden;background:#05070d;color:#e8ecf4;
 #app{position:fixed;inset:0}
 button{font:inherit;color:inherit}
 #explore{position:fixed;left:12px;top:10px;background:#f7931a;color:#14100a;font-weight:600;border:0;border-radius:999px;padding:9px 18px}
+#built{position:fixed;left:50%;top:9px;transform:translateX(-50%);max-width:calc(100vw - 220px);text-align:center;font-size:10px;line-height:1.35;color:#e8ecf4;text-decoration:none;text-shadow:0 1px 3px #000,0 0 10px #000;overflow-wrap:anywhere}
+#built b{display:block;font-size:11px}
+#built u{text-decoration:none;color:#f7931a}
+#stack{background:#f7931a14;border:1px solid #f7931a;border-radius:10px;padding:10px;font-size:12px;line-height:1.45}
+#stack a{display:block;margin:6px 0;color:#f7931a;font-weight:600;word-break:break-all;-webkit-user-select:text;user-select:text;touch-action:auto}
+#stack button{width:100%;padding:9px;background:#ffffff14;border:1px solid #ffffff24;border-radius:10px}
 #menu{position:fixed;right:12px;top:10px;background:#0b1020cc;border:1px solid #ffffff2e;border-radius:999px;padding:9px 16px;backdrop-filter:blur(8px)}
 #drawer{position:fixed;right:12px;top:58px;width:min(340px,calc(100vw - 24px));max-height:calc(100vh - 74px);overflow:hidden auto;z-index:2;touch-action:pan-y;background:#0b1020e8;border:1px solid #ffffff24;border-radius:16px;padding:12px;box-sizing:border-box;backdrop-filter:blur(10px);box-shadow:0 12px 40px #0009}
 #drawer *{box-sizing:border-box;max-width:100%}
@@ -51,6 +57,7 @@ body.show #stick,body.show #nexus-inscribe{display:none!important}
 <div id="app"></div>
 <button id="menu">Menu ▾</button>
 <button id="explore">Explore</button>
+<a id="built" target="_blank" rel="noopener"><b>Built with Nexus Stack</b><u></u></a>
 <div id="drawer" hidden>
 <div id="inspect" hidden></div>
 <h2>The show</h2>
@@ -60,6 +67,8 @@ body.show #stick,body.show #nexus-inscribe{display:none!important}
 <h2>Talk</h2>
 <div id="feed"></div>
 <form id="say"><input id="words" maxlength="160" placeholder="Say something to the avatars near you" autocomplete="off"><button>Say</button></form>
+<h2>Build your own</h2>
+<div id="stack">Everything here is one page on Bitcoin, built with the Nexus Stack: an open template for on-chain three.js games. Take it and build yours. This page's own code is in nexus-stack-showcase, beside it.<a target="_blank" rel="noopener"></a><button id="copy">Copy the link</button></div>
 <h2>Figures</h2>
 <div id="hud"></div>
 <div id="help">stick or WASD to walk · drag to orbit · pinch or wheel to zoom · tap an avatar to read its mind</div>

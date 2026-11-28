@@ -860,6 +860,18 @@ function drawActs() {
     row.style.setProperty('--done', i === show.act ? Math.round(show.progress() * 100) + '%' : '0%')
   })
 }
+// where the stack lives: always on screen, and in the menu with a button to copy it. Inside
+// a marketplace's preview frame a link cannot open, so the address is there to read as well
+for (const link of [$('built'), $('stack').querySelector('a')]) link.href = 'https://' + GAME.repo
+$('built').querySelector('u').textContent = GAME.repo
+$('stack').querySelector('a').textContent = GAME.repo
+$('copy').onclick = () =>
+  Promise.resolve()
+    .then(() => navigator.clipboard.writeText('https://' + GAME.repo))
+    .then(
+      () => ($('copy').textContent = 'Copied'),
+      () => ($('copy').textContent = 'Could not copy here: press and hold the link'),
+    )
 // one button, always on screen: leave the show and walk the district as your avatar, or go back to the show
 $('explore').onclick = () => (show.running ? (stopShow(), openMenu(false)) : playShow())
 drawActs()
