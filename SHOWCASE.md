@@ -6,24 +6,51 @@ A copy of the Nexus Stack whose game is an example of what the stack can do. Not
 
 ## What the page shows
 
+A Bitmap district at real scale (a 1x1 parcel is 100 m by 100 m, `parcelMetres` in `src/config.js`), lived in by autonomous avatars. They walk, find places, go up to each other, talk, make friends and remember, with nobody directing them. You walk among them, they talk to you, and you can type to them.
+
 | Part of the stack | In the showcase | Loaded from chain |
 |---|---|---|
-| three.js, the engine, input | A Bitmap district you walk around | `three` |
+| three.js, the engine, input | The district; every avatar a copy of one model | `three` |
 | Bitmap SDK | The district's layout; whether your wallet owns it | `bitmap-sdk` |
-| Lumamesh | A real room: anyone else with the page open walks beside you, in orange | `lumamesh` |
-| Wallet, 0NS | **Connect wallet**, then your address, your `.0ns` names, and gold if you own the district | `nexus-wallet`, `0ns` |
-| Rapier | **Physics**: balls dropped on the district | Rapier, through `loadRapier()` |
+| Lumamesh | Every avatar joins the room itself, with its own identity. Positions and conversations travel over it. Real people at the same link stand in the same room | `lumamesh` |
+| Rapier | The solid world: avatars and models block you and each other, balls bounce off everything | Rapier, through `loadRapier()` |
+| glTF loader | The Alex avatar model; BRC-420 models stood on parcels | `gltf-draco`, `/content/<id>` |
+| lil-gui | The controls, in the panel under **Menu** | `lil-gui` |
+| Wallet, 0NS | **Connect wallet**, then your address and `.0ns` names | `nexus-wallet`, `0ns` |
 | WebGPU renderer | **Renderer** | `three/webgpu` |
-| glTF loader, ord reads | **Assets**: 3D models from BRC-420 deploys, stood on the parcels nearest the middle | `gltf-draco`, and each model from `/content/<source id>` |
-| Multiplayer at size | **Crowd**: simulated players, in white | nothing: see below |
 
-**Scale.** A 1x1 parcel is 100 m by 100 m (`parcelMetres` in `src/config.js`), and the players are person-sized, so a district is kilometres across. **Speed** in the menu goes from a walk (8 m/s) to 200 m/s for crossing it.
+Every setting changes in place, without reloading the page, and is kept in the address so any state can be shared as a link:
 
-**Collisions.** Walk into another player, a crowd member or a physics ball and both of you squash and hop, with a ring spreading from the spot; the HUD counts them. Balls are real Rapier collisions against the player's body. Players and the crowd are a distance check, so you still pass through them, and the BRC-420 models have no collision yet.
+`?bitmap=840000` `?nick=alice` `?avatars=8` `?mind=1` `?social=0.6` `?talk=0.5` `?net=simulated` `?lab=<code>` `?crowd=1000` `?balls=500` `?boxes=20000` `?assets=50` `?speed=40` `?gpu=webgpu`
 
-The **Menu** drop-down changes a setting where you stand, without reloading the page, and keeps it in the address so any state can be shared as a link:
+## The avatars
 
-`?bitmap=840000` `?nick=alice` `?crowd=1000` `?balls=500` `?boxes=20000` `?assets=50` `?speed=40` `?gpu=webgpu`
+**Minds** (`src/agents/brain.js`). Each avatar has its own traits (sociable, curious, calm), three interests, and a memory of up to 12 people and 16 places. A few times a second it weighs what it could do (wander, visit somewhere new, go up to someone, walk with a friend, rest) by what it is like, and picks. It writes its own lines from its interests, who it is talking to and where it has been. Talking about a shared interest raises its liking of someone; enough of that makes a friend it will walk with. A third avatar joining makes a group, up to four.
+
+**Three limits** stop a society running away with itself: a conversation ends after a few turns, and a numbered turn past 12 is ignored whoever sent it; the same two wait 45 seconds before talking again; and an avatar may speak only once every few seconds. An avatar never repeats its last lines or echoes what it was just told.
+
+**Network** (`src/agents/society.js`). Each avatar calls the stack's `joinRoom()` for itself. What it knows of the others is what its own connection tells it: where they are from their state packets, what they say from their chat messages. Nothing is passed between avatars inside the page. When you type, your line goes out from your own connection and the nearest avatar within 15 m answers.
+
+- **Lumamesh**: real connections, at most 16 avatars a page, because each holds its own links.
+- **Simulated mesh**: the same code over `src/sim/mesh.js`, up to 60 avatars, nothing sent. The page uses this, and says so in capitals, when Lumamesh cannot be loaded.
+
+The society has a room of its own, named with a code kept in the address (`?lab=`), so one visitor's experiment never lands in another's room or in the showcase's public room. Share the address to bring someone into yours.
+
+**Looks** (`src/agents/avatars.js`, `src/agents/registry.js`). The confirmed Alex model and default skin. The registry also holds 77 candidate avatar types, none of them checked. **Spawn all avatar types** reads candidates from chain, 16 at a time, and accepts one only if its content names the exact Alex model; its skin is the first image it names. Content is read as text and never run. If the Alex model cannot be read, avatars are capsules and everything else works.
+
+**Language model.** At the **language model** mind, an avatar asks `globalThis.NEXUS_LLM({ me, interests, partner, history, topic })` for its line and uses its own words if that is missing or fails. An inscription cannot reach an outside server, so this works only where the page is hosted somewhere that can, or with a model that runs in the page. None is included.
+
+**Controls.** Start, pause, stop; number of avatars; mind (wander only, own mind, language model); social activity; conversation; network; spawn all avatar types. Tap an avatar to read its traits, what it is doing, its thoughts and its conversations. The HUD shows drawing (frames, draw calls) and network (state packets, lines, bytes, refused messages, thinking time) on separate lines.
+
+**Collisions.** Avatars and models are solid, through Rapier's character controller. Walking into someone makes both squash and hop, with a ring at the spot. The bots under **Stress and world** are not solid.
+
+## Security
+
+- **Avatars cannot spend.** `src/agents/` imports no wallet, market or signing code, and nothing an avatar hears can reach any.
+- **Messages are data.** A chat message is acted on only if it has exactly the agreed shape (`validChat`); anything else is counted as refused and dropped. Text reaches the page through `textContent` and canvas text only, never as markup.
+- **Chain content is data.** Candidate avatars are scanned as text. Models are parsed by the glTF loader. No inscription's script is run.
+- **Flooding.** The three limits above bound what a society sends. Your own typing is limited to a line every 1.5 seconds.
+- **Not confidential.** As the stack uses it, Lumamesh gives rooms, not private lines between two members of one. A "private" conversation here is addressed to its members and ignored by everyone else, but it travels as a room broadcast.
 
 ## The BRC-420 models
 
@@ -33,15 +60,13 @@ A BRC-420 deploy names a source inscription, which is the asset itself; a mint i
 
 ## What is simulated
 
-Only the crowd. A thousand people cannot be asked to open a page, so `src/sim/mesh.js` stands in for Lumamesh in a second room: every bot holds about six links and messages are passed on, as in a large real room. It goes through the same `joinRoom()` a game uses, so it loads the stack's multiplayer and drawing code for real. Nothing is sent over a network, and it says nothing about Lumamesh's own overlay, the relay or WebRTC.
-
-The wallet, names, ownership, physics and the real room are not simulated: they use the inscribed SDKs.
+The **bots** under Stress and world (up to 2,000, for raw load), and the society's network when Lumamesh cannot be loaded. The avatars' minds, the wallet, names, ownership, physics and models are never simulated.
 
 ## Tests and numbers
 
 | Command | What it does |
 |---|---|
-| `npm test` | The stack's tests, plus `test/sim-room.test.mjs` (1,000 `joinRoom()` players on the simulated mesh) and `test/stack-doubles.test.mjs` (the wallet, names, market and Bitmap wrappers against stand-in SDKs in `test/doubles/`, including 1,000 parcel claims checked at once). |
+| `npm test` | The stack's tests, plus `test/agents.test.mjs` (minds, conversations that end, bounded memory, a society over a network), `test/sim-room.test.mjs` (1,000 `joinRoom()` players on the simulated mesh) and `test/stack-doubles.test.mjs` (the wallet, names, market and Bitmap wrappers against stand-in SDKs in `test/doubles/`, including 1,000 parcel claims checked at once). |
 | `npm run bench` | What a room of 50 to 2,000 costs one player: links, hops, packets, bandwidth, CPU. |
 
 Two findings from them:

@@ -1,52 +1,79 @@
-// Nexus Stack Showcase: one page that uses each part of the stack, so you can see
-// what it does and how far it goes on your device. Everything loads from chain
-// through the stack's own loaders, exactly as in any game built on it.
+// Nexus Stack Showcase: a living district. Autonomous avatars walk it, find places,
+// meet, talk, make friends and remember each other, while you walk among them.
+// Everything loads from chain through the stack's own loaders.
 //
-//   three.js        the district, drawn as one instanced mesh
+//   three.js        the district, one instanced mesh; every avatar a copy of one model
 //   Bitmap SDK      the district's layout, and whether your wallet owns it
-//   Lumamesh        a real room: anyone else with this page open walks beside you (orange)
+//   Lumamesh        each avatar joins the room itself, with its own identity; where the
+//                   others are and what they say reaches it only over the network
+//   Rapier          the solid world: avatars and models block you, balls bounce off all
+//   glTF loader     the Alex avatar model, and BRC-420 models stood on parcels
+//   lil-gui         the controls
 //   wallet, 0NS     Connect wallet, then your address and your .0ns names
-//   Rapier          Physics: balls dropped on the district
-//   three/webgpu    the WebGPU renderer
-//   BRC-420         Assets: real 3D models from BRC-420 deploys, stood on the parcels
-//   crowd           SIMULATED players (white), to load the multiplayer and drawing
-//                   code without needing a thousand people. See src/sim/.
 //
-// Scale: a 1x1 parcel is 100 m by 100 m, and the players are person-sized.
+// Scale: a 1x1 parcel is 100 m by 100 m, and avatars are person-sized.
+// Settings change in place (the page never reloads) and are kept in the address:
+//   ?bitmap=840000 ?nick=alice ?avatars=8 ?mind=1 ?social=0.6 ?talk=0.5 ?net=LumaMesh
+//   ?lab=<code> ?crowd=1000 ?balls=500 ?boxes=20000 ?assets=50 ?speed=40 ?gpu=webgpu
 //
-// The menu changes a setting where you stand: the page is never reloaded. The
-// same settings can be given in the address, to start with them or share them:
-//   ?bitmap=840000  which district        ?nick=alice    the name other players see
-//   ?crowd=1000     simulated players     ?balls=500     physics balls
-//   ?boxes=20000    extra boxes to draw   ?gpu=webgpu    the WebGPU renderer
-//   ?assets=50      parcels given a BRC-420 model   ?speed=40   metres a second
+// What avatars may never do: touch a wallet, sign, buy or inscribe. The code that
+// runs them (src/agents/) imports none of that.
 
 import * as THREE from 'three'
-import { createEngine, createInput, loadDistrict, buildDistrict, joinRoom, loadRapier, loadGLTF, ownsBitmap, connectWallet, onAccount, myNames } from './stack/index.js'
+import { createEngine, createInput, loadDistrict, buildDistrict, joinRoom, loadRapier, loadGLTF, ownsBitmap, connectWallet, onAccount, myNames, libs } from './stack/index.js'
 import { BRC420_SOURCES, findModels, fitToParcel } from './brc420.js'
 import { createSimMesh } from './sim/mesh.js'
 import { addBots } from './sim/bots.js'
+import { createSolid } from './solid.js'
+import { createSociety } from './agents/society.js'
+import { createAvatars, findAvatarTypes } from './agents/avatars.js'
+import { AVATAR_CANDIDATES } from './agents/registry.js'
+import { createControls, lines } from './controls.js'
 import { GAME } from './config.js'
 
 const params = new URLSearchParams(location.search)
-const count = (key, fallback) => Math.max(0, Math.floor(Number(params.get(key) ?? fallback)) || 0)
+const num = (key, fallback) => (params.has(key) && Number.isFinite(Number(params.get(key))) ? Math.max(0, Number(params.get(key))) : fallback)
 const bitmapNumber = Number(params.get('bitmap') ?? GAME.bitmap)
-const nick = params.get('nick') || 'player-' + Math.random().toString(36).slice(2, 6)
+const nick = (params.get('nick') || 'player-' + Math.random().toString(36).slice(2, 6)).slice(0, 24)
+/** Keep a setting in the address, so the link opens the page as it is now. */
+function remember(key, value) {
+  params.set(key, value)
+  try {
+    history.replaceState(null, '', '?' + params)
+  } catch {} // a sandboxed frame may refuse: the setting still applies
+}
+// the society's own room: a code of its own keeps one visitor's experiment out of another's
+const lab = (params.get('lab') || Math.random().toString(36).slice(2, 7)).replace(/[^a-z0-9]/gi, '').slice(0, 12)
+remember('lab', lab)
+
+const MINDS = ['wander only', 'own mind', 'language model']
+const S = {
+  avatars: Math.floor(num('avatars', GAME.avatars)),
+  mind: MINDS[Math.min(2, Math.floor(num('mind', 1)))],
+  social: Math.min(1, num('social', 0.6)),
+  talk: Math.min(1, num('talk', 0.5)),
+  net: params.get('net') === 'simulated' ? 'simulated' : 'LumaMesh',
+  crowd: Math.floor(num('crowd', 0)),
+  balls: Math.floor(num('balls', 0)),
+  boxes: Math.floor(num('boxes', 0)),
+  assets: Math.floor(num('assets', 0)),
+  speed: num('speed', 8) || 8,
+  gpu: params.get('gpu') === 'webgpu' ? 'webgpu' : 'webgl',
+}
+const MOST = { LumaMesh: 16, simulated: 60 } // avatars one page can run: each real one holds its own connections
 
 document.title = GAME.title
-const hud = document.getElementById('hud')
-const status = { district: 'loading', players: 'offline', renderer: 'WebGL', perf: '', wallet: '', crowd: '', physics: '', assets: '' }
+const $ = (id) => document.getElementById(id)
+const status = { district: 'loading', players: 'offline', renderer: 'WebGL', perf: '', net: '', physics: '', crowd: '', assets: '', wallet: '' }
 /** A short reason for the HUD: a loader's own error names a long address. */
-const why = (err) => (/dynamically imported module|^ord /.test(err.message) ? 'could not be read from chain' : err.message)
-const drawHud = () =>
-  (hud.textContent = [`${bitmapNumber}.bitmap · ${status.district} · ${status.players}`, status.renderer + status.perf, status.crowd, status.physics, status.assets, status.wallet]
-    .filter(Boolean)
-    .join('\n'))
+const why = (err) => (/dynamically imported module|^ord |Failed to fetch|script/i.test(err.message) ? 'could not be read from chain' : err.message)
+const drawHud = () => lines($('hud'), [`${bitmapNumber}.bitmap · ${status.district} · ${status.players}`, 'drawing: ' + status.renderer + status.perf, status.net, status.note, status.physics, status.crowd, status.assets, status.wallet])
 drawHud()
 
 // ---- renderer: WebGL, or three's WebGPU renderer from chain -------------------
-// Changing renderer makes a new engine and moves the scene across to it.
+// Everything drawn hangs off `root`, so changing renderer only moves one object.
 
+const root = new THREE.Group()
 let game = null
 let input = null
 let ready = false // the engine draws from the start; the loop waits for the world
@@ -65,67 +92,30 @@ async function useRenderer(kind) {
       label = `WebGL (the WebGPU renderer ${why(err)})`
     }
   }
-  const next = createEngine({ parent: document.getElementById('app'), ...(renderer ? { renderer } : {}) })
+  const next = createEngine({ parent: $('app'), ...(renderer ? { renderer } : {}) })
   if (game) {
-    for (const child of [...game.scene.children]) next.scene.add(child)
     input.dispose()
     game.dispose()
   }
+  next.scene.add(root)
   game = next
   // a district is kilometres across at this scale
   game.camera.near = 0.5
   game.camera.far = 60000
   game.camera.updateProjectionMatrix()
   input = createInput(game.renderer.domElement)
+  game.renderer.domElement.addEventListener('pointerdown', (e) => (press = { x: e.clientX, y: e.clientY, at: performance.now() }))
+  game.renderer.domElement.addEventListener('pointerup', pick)
   game.add(loop)
   game.start()
   status.renderer = label
+  S.gpu = renderer ? 'webgpu' : 'webgl'
   drawHud()
-  return renderer ? 'webgpu' : 'webgl'
-}
-
-// ---- controls -------------------------------------------------------------------
-
-const panel = document.getElementById('panel')
-const menu = document.getElementById('menu')
-menu.onclick = () => {
-  panel.hidden = !panel.hidden
-  menu.textContent = panel.hidden ? 'Menu ▾' : 'Menu ▴'
-}
-function button(label, onClick) {
-  const b = document.createElement('button')
-  b.textContent = label
-  b.onclick = () => onClick(b)
-  panel.appendChild(b)
-  return b
-}
-/** Keep the setting in the address, so the link opens the page as it is now. */
-function remember(key, value) {
-  params.set(key, value)
-  try {
-    history.replaceState(null, '', '?' + params)
-  } catch {} // a sandboxed frame may refuse: the setting still applies
-}
-/** A button that steps a setting through its values, applying each one in place. */
-function cycle(name, key, first, values, apply, unit = '') {
-  let current = first
-  let busy = false
-  const label = (v) => `${name}: ${v === 0 ? 'off' : v + unit}`
-  const b = button(label(current), async () => {
-    if (busy) return
-    busy = true
-    const next = values[(values.indexOf(current) + 1) % values.length]
-    b.textContent = `${name}: …`
-    current = (await apply(next)) ?? next
-    remember(key, current)
-    b.textContent = label(current)
-    busy = false
-  })
 }
 
 // ---- world: one box per transaction in the block ------------------------------
 
-const firstRenderer = await useRenderer(params.get('gpu'))
+await useRenderer(S.gpu)
 
 // in an inscription this throws if the chain cannot be read: say so on screen
 const layout = await loadDistrict(bitmapNumber).catch((err) => {
@@ -135,32 +125,312 @@ const layout = await loadDistrict(bitmapNumber).catch((err) => {
 })
 // 1x1 parcel = 100 m x 100 m, with a 1 m seam between parcels
 const district = buildDistrict(layout, { cell: GAME.parcelMetres, gap: 1 })
-status.district = (layout.standIn ? 'STAND-IN LAYOUT (no ord server)' : `${layout.slots.length} parcels`) + ` · 1x1 parcel = ${GAME.parcelMetres} m`
+status.district = (layout.standIn ? 'STAND-IN LAYOUT (no ord server)' : `${layout.slots.length} parcels`) + ` (1x1 = ${GAME.parcelMetres} m)`
 drawHud()
 
 const sun = new THREE.DirectionalLight(0xffe2b8, 1.7)
 sun.position.set(0.6, 1.2, 0.4)
 // the ground the parcels stand on, seen in the seams
 const ground = new THREE.Mesh(new THREE.PlaneGeometry(district.size.x, district.size.z).rotateX(-Math.PI / 2), new THREE.MeshStandardMaterial({ color: 0x0b0f18 }))
-game.scene.add(district.mesh, ground, sun, new THREE.HemisphereLight(0xbfd4ff, 0x1a1208, 0.6))
+root.add(district.mesh, ground, sun, new THREE.HemisphereLight(0xbfd4ff, 0x1a1208, 0.6))
 
 const matrix = new THREE.Matrix4()
+const spot = new THREE.Vector3()
 /** One draw call for any number of copies of a shape. */
 function instanced(geometry, color, n) {
   const mesh = new THREE.InstancedMesh(geometry, new THREE.MeshStandardMaterial({ color }), n)
   mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage)
   mesh.frustumCulled = false
-  game.scene.add(mesh)
+  root.add(mesh)
   return mesh
 }
 function discard(mesh, keepGeometry) {
-  game.scene.remove(mesh)
+  root.remove(mesh)
   if (!keepGeometry) mesh.geometry.dispose()
   mesh.material.dispose()
   mesh.dispose?.()
 }
 
-// ---- extra boxes: load for the GPU ----------------------------------------------
+// places worth finding: the parcels round the start, and later any model stood on one
+const places = layout.slots
+  .map((slot, i) => ({ i, slot, at: district.slotTop(i, new THREE.Vector3()) }))
+  .sort((a, b) => Math.hypot(a.at.x, a.at.z) - Math.hypot(b.at.x, b.at.z))
+  .slice(0, 6)
+  .map(({ slot, at }) => ({ id: 'parcel-' + slot.parcelNumber, name: `parcel ${slot.parcelNumber}`, x: at.x, z: at.z }))
+
+// ---- avatars: the Alex model, read from chain once --------------------------------
+
+const avatars = createAvatars({ scene: root, loadGLTF, heightAt: district.heightAt })
+status.net = 'avatars: reading the Alex model from chain'
+drawHud()
+await avatars.loadBase()
+
+const me = { x: 0, z: 0, heading: Math.PI / 4, speed: 0, body: null, avatar: avatars.add('me', { name: nick, kind: 0 }) }
+me.avatar.mark(true)
+
+// ---- the solid world: Rapier, read from chain in the background --------------------
+
+let solid = null
+status.physics = 'physics: reading Rapier from chain'
+loadRapier()
+  .then((RAPIER) => {
+    solid = createSolid(RAPIER, district)
+    me.body = solid.character(me.x, me.z, 'me')
+    for (const agent of society?.agents || []) agent.body = solid.character(agent.x, agent.z, agent.id)
+    for (const holder of assets.placed) holder.userData.unblock = block(holder)
+    status.physics = 'physics: solid (Rapier)'
+    if (S.balls) setBalls(S.balls)
+  })
+  .catch((err) => (status.physics = `physics: off, nothing is solid (Rapier ${why(err)})`))
+  .finally(drawHud)
+
+// ---- collisions: a pop and a ring where two things meet -----------------------------
+
+const ringShape = new THREE.RingGeometry(0.75, 1, 32).rotateX(-Math.PI / 2)
+const rings = Array.from({ length: 8 }, () => {
+  const mesh = new THREE.Mesh(ringShape, new THREE.MeshBasicMaterial({ color: 0xffd54a, transparent: true, opacity: 0, depthWrite: false }))
+  mesh.visible = false
+  root.add(mesh)
+  return { mesh, age: 1 }
+})
+let bumps = 0
+let nextRing = 0
+let lastRing = 0
+/** Something has just walked into something at this place. */
+function bump(x, z, ...who) {
+  // someone already mid-hop is the same meeting, not a new one
+  if (who.length && !who.map((avatar) => avatar?.bump()).some(Boolean)) return
+  bumps++
+  if (performance.now() - lastRing < 150) return // a pile of balls is one ring, not thirty
+  lastRing = performance.now()
+  const ring = rings[nextRing++ % rings.length]
+  ring.age = 0
+  ring.mesh.position.set(x, district.heightAt(x, z) + 0.15, z)
+  ring.mesh.visible = true
+}
+
+// ---- you and other real people, over Lumamesh ----------------------------------------
+
+let room = null
+joinRoom(`${GAME.name}-${bitmapNumber}`, { nick })
+  .then((joined) => {
+    room = joined
+    showPlayers()
+  })
+  .catch((err) => console.warn('[net] single player:', err.message))
+const showPlayers = () => {
+  const n = room.peers.size
+  status.players = n === 1 ? '1 other player here' : `${n} other players here`
+  drawHud()
+}
+/** Draw everyone a room tells us about, except the avatars this page runs itself. */
+function drawPeers(from, dt, mine) {
+  for (const peer of from.peers.values()) {
+    if (mine?.has(peer.id)) continue
+    const s = peer.sample()
+    if (!s || typeof s.x !== 'number') continue
+    const id = from.roomId + ':' + peer.id
+    const avatar = avatars.list.get(id) || avatars.add(id, { name: peer.nick, kind: Number.isInteger(s.k) ? s.k : 0 })
+    avatar.room = from
+    avatar.peer = peer.id
+    avatar.pose(s.x, s.z, s.h || 0, 1, dt, near(s.x, s.z))
+    if (Math.hypot(s.x - me.x, s.z - me.z) < 0.6) bump(s.x, s.z, avatar, me.avatar)
+  }
+}
+const near = (x, z) => Math.abs(x - me.x) < 150 && Math.abs(z - me.z) < 150 // only these are animated
+
+// ---- the society ------------------------------------------------------------------------
+// Every avatar joins the society's room itself. On Lumamesh that is a real connection
+// each; on the simulated mesh the same code runs with nothing sent. Your page joins the
+// same room as a person, so you talk to them through it like anyone else would.
+
+const societyRoom = `${GAME.name}-society-${bitmapNumber}-${lab}`
+let society = null
+let labRoom = null
+let simNet = null
+let selected = null
+let changing = Promise.resolve()
+const feed = [] // what was said lately, for the page
+const heardLine = (who, text) => (feed.push(`${who}: ${text}`), feed.length > 5 && feed.shift())
+
+async function connectSociety() {
+  const viaSim = (id, o) => joinRoom(id, { ...o, mesh: (simNet ??= createSimMesh({ degree: 6 })) })
+  let join = S.net === 'simulated' ? viaSim : (id, o) => joinRoom(id, o)
+  try {
+    labRoom = await join(societyRoom, { nick })
+  } catch (err) {
+    if (S.net === 'simulated') throw err
+    // no Lumamesh (no chain, no relay): run the same society on the simulated mesh, and say so
+    S.net = 'simulated'
+    status.netNote = `Lumamesh ${why(err)}:`
+    join = viaSim
+    labRoom = await join(societyRoom, { nick })
+  }
+  society = createSociety({ join, roomId: societyRoom, places, area: 90, seed: lab, llm: (ask) => globalThis.NEXUS_LLM?.(ask) })
+  society.heightAt = district.heightAt
+  society.move = (agent, dx, dz) => {
+    if (!agent.body) return { x: agent.x + dx, z: agent.z + dz }
+    const at = agent.body.move(dx, dz)
+    if (at.met) bump(at.x, at.z, avatars.list.get(agent.id), avatars.list.get(at.met))
+    // stuck against something: think again about where to go
+    agent.stuck = at.blocked ? (agent.stuck || 0) + 1 : 0
+    if (agent.stuck > 45) (agent.stuck = 0), (agent.goal.until = 0), agent.note('Something is in the way. Going another way.')
+    return at
+  }
+  society.onSay = (agent, msg) => {
+    avatars.list.get(agent.id)?.say(msg.t)
+    heardLine(agent.name, msg.t)
+  }
+  // lines from avatars run by someone else's page, and anything said to you
+  labRoom.on('chat', (msg, from) => {
+    if (typeof msg?.t !== 'string' || society.agents.some((a) => a.id === from)) return
+    const text = msg.t.slice(0, 160)
+    avatars.list.get(societyRoom + ':' + from)?.say(text)
+    heardLine(labRoom.peers.get(from)?.nick || 'someone', text)
+  })
+  applyMind()
+}
+
+function applyMind() {
+  if (!society) return
+  Object.assign(society.settings, { social: S.social, chat: S.talk, intelligence: MINDS.indexOf(S.mind) })
+}
+
+/** Bring the population to `n`, each new avatar joining the room in turn. */
+function setPopulation(n) {
+  return (changing = changing.then(async () => {
+    if (!society) await connectSociety()
+    n = Math.min(n, MOST[S.net])
+    const have = society.agents.length
+    if (n < have) {
+      for (const agent of society.agents.slice(n)) {
+        avatars.list.get(agent.id)?.remove()
+        agent.body?.remove()
+        if (selected === agent) select(null)
+      }
+      society.remove(have - n)
+    }
+    for (let i = have; i < n; i++) {
+      status.net = `network: avatar ${i + 1} of ${n} is joining ${S.net === 'simulated' ? 'the simulated mesh' : 'Lumamesh'}`
+      drawHud()
+      const [agent] = await society.spawn([{ kind: i % avatars.types.length }])
+      avatars.add(agent.id, { name: agent.name, kind: agent.kind })
+      if (solid) agent.body = solid.character(agent.x, agent.z, agent.id)
+    }
+    S.avatars = society.agents.length
+    controls?.refresh()
+  }).catch((err) => {
+    status.net = `network: avatars could not join (${why(err)})`
+    drawHud()
+  }))
+}
+
+async function stopSociety() {
+  await changing
+  if (!society) return
+  for (const agent of society.agents) (avatars.list.get(agent.id)?.remove(), agent.body?.remove())
+  for (const avatar of [...avatars.list.values()]) if (avatar.room === labRoom) avatar.remove()
+  society.stop()
+  labRoom.leave()
+  society = labRoom = null
+  select(null)
+  status.net = 'network: the society is stopped. Every avatar has left the room.'
+}
+
+/** Check more of the registry's candidates against the chain, and spawn one avatar of each type found. */
+let checkedTo = 0
+async function spawnAllTypes() {
+  status.net = `avatars: checking candidates ${checkedTo + 1} to ${Math.min(checkedTo + 16, AVATAR_CANDIDATES.length)} of ${AVATAR_CANDIDATES.length} against the chain`
+  drawHud()
+  const found = await findAvatarTypes(AVATAR_CANDIDATES, { from: checkedTo })
+  // candidates that could not be read are asked again next time
+  if (found.unread < found.next - checkedTo) checkedTo = found.next
+  avatars.types.push(...found.types)
+  status.types = `${avatars.types.length} avatar type${avatars.types.length === 1 ? '' : 's'} confirmed on chain (${checkedTo} of ${AVATAR_CANDIDATES.length} candidates checked` + (found.unread ? `, ${found.unread} could not be read from chain` : '') + ')'
+  await setPopulation(Math.max(S.avatars, Math.min(avatars.types.length, MOST[S.net])))
+}
+
+// ---- looking into one avatar's mind -------------------------------------------------------
+
+let press = null
+function pick(e) {
+  if (!press || !ready || performance.now() - press.at > 400 || Math.hypot(e.clientX - press.x, e.clientY - press.y) > 8) return
+  // the avatar nearest the line from the camera through the tap
+  const rect = game.renderer.domElement.getBoundingClientRect()
+  const ray = new THREE.Raycaster()
+  ray.setFromCamera(new THREE.Vector2(((e.clientX - rect.left) / rect.width) * 2 - 1, -((e.clientY - rect.top) / rect.height) * 2 + 1), game.camera)
+  let best = null
+  let closest = 1.3
+  for (const agent of society?.agents || []) {
+    const miss = ray.ray.distanceToPoint(spot.set(agent.x, district.heightAt(agent.x, agent.z) + 0.9, agent.z))
+    if (miss < closest) (closest = miss), (best = agent)
+  }
+  select(best)
+}
+function select(agent) {
+  if (selected) avatars.list.get(selected.id)?.mark(false)
+  selected = agent
+  if (agent) avatars.list.get(agent.id)?.mark(true)
+  $('inspect').hidden = !agent
+  drawInspector()
+}
+function drawInspector() {
+  const a = selected
+  if (!a) return
+  const pct = (v) => Math.round(v * 100) + '%'
+  const friends = a.friends().map((id) => a.memory.get(id).name)
+  lines($('inspect'), [
+    `${a.name} · ${avatars.types[a.kind % avatars.types.length].name} · likes ${a.interests.join(', ')}`,
+    `sociable ${pct(a.traits.sociable)} · curious ${pct(a.traits.curious)} · calm ${pct(a.traits.calm)}`,
+    `${a.conv ? `talking with ${[...a.conv.with].map((id) => a.memory.get(id)?.name || '?').join(', ')}` : a.goal.type} · sees ${a.seen || 0} · remembers ${a.memory.size} people, ${a.places.size} places · friends: ${friends.join(', ') || 'none yet'}`,
+    'thinks: ' + a.thoughts.slice(-3).map((t) => t.text).join(' '),
+    ...a.talk.slice(-3).map((t) => `${t.who}: ${t.text}`),
+  ])
+}
+
+// ---- you speaking: over the network, like anyone ---------------------------------------------
+
+let lastSaid = 0
+$('say').onsubmit = (e) => {
+  e.preventDefault()
+  const text = $('words').value.trim().slice(0, 160)
+  if (!text || !labRoom || performance.now() - lastSaid < 1500) return
+  lastSaid = performance.now()
+  $('words').value = ''
+  labRoom.emit('chat', { k: 'say', c: 'person-' + labRoom.id.slice(-6), n: 0, t: text })
+  me.avatar.say(text)
+  heardLine(nick, text)
+}
+
+// ---- a crowd of bots: raw load for the network and drawing code -------------------------------
+
+let crowd = null
+async function setCrowd(n) {
+  if (crowd) {
+    crowd.bots.stop()
+    crowd.room.leave()
+    discard(crowd.mesh)
+  }
+  crowd = null
+  status.crowd = ''
+  if (!n) return
+  const sim = createSimMesh({ degree: 6 })
+  const simRoom = await joinRoom('crowd', { nick, mesh: sim })
+  const bots = addBots(sim, simRoom.roomId, n, { area: Math.max(60, Math.sqrt(n) * 4) })
+  const net = sim.stats(simRoom.roomId)
+  crowd = { sim, room: simRoom, bots, mesh: instanced(new THREE.CapsuleGeometry(0.28, 0.7, 4, 12).translate(0, 0.63, 0), 0xb9c0cc, n), pop: new Float32Array(n), last: 0, about: `bots: ${n} simulated · about ${net.linksPerMember.toFixed(0)} links each · ${net.hopsMax} hops across` }
+  status.crowd = crowd.about
+}
+
+// ---- balls, boxes ------------------------------------------------------------------------------
+
+let balls = null
+function setBalls(n) {
+  if (balls) (discard(balls.mesh), balls.remove())
+  balls = null
+  if (!n || !solid) return
+  balls = { ...solid.balls(n, 20, 20), n, mesh: instanced(new THREE.SphereGeometry(0.45, 12, 8), 0x7fd18b, n) }
+}
 
 let boxes = null
 function setBoxes(n) {
@@ -172,102 +442,9 @@ function setBoxes(n) {
   for (let i = 0; i < n; i++) {
     const h = 1 + ((i * 2654435761) % 7)
     const x = ((i % side) - side / 2) * 1.6
-    const z = 60 + Math.floor(i / side) * 1.6 // a block that starts 60 m from where the player does
+    const z = 120 + Math.floor(i / side) * 1.6 // a block that starts 120 m from where you do
     boxes.setMatrixAt(i, matrix.makeScale(0.8, h, 0.8).setPosition(x, district.heightAt(x, z) + h / 2, z))
   }
-}
-
-// ---- players: real ones over Lumamesh -----------------------------------------
-
-const shape = new THREE.CapsuleGeometry(0.28, 0.7, 4, 12).translate(0, 0.63, 0)
-function addAvatar(color) {
-  const mesh = new THREE.Mesh(shape, new THREE.MeshStandardMaterial({ color }))
-  game.scene.add(mesh)
-  return mesh
-}
-const player = addAvatar(0xf7931a)
-const others = new Map() // peer id -> mesh
-
-let room = null
-const showPlayers = () => {
-  const n = room.peers.size
-  status.players = n === 1 ? '1 other player here' : `${n} other players here`
-  drawHud()
-}
-joinRoom(`${GAME.name}-${bitmapNumber}`, { nick })
-  .then((joined) => {
-    room = joined
-    showPlayers()
-  })
-  .catch((err) => console.warn('[net] single player:', err.message))
-
-// ---- players: a simulated crowd -------------------------------------------------
-// The same joinRoom(), over a simulated mesh instead of Lumamesh: each bot holds a
-// few links and messages are passed on, as in a large real room. Nothing is sent.
-
-let crowd = null
-async function setCrowd(n) {
-  if (crowd) {
-    crowd.bots.stop()
-    crowd.room.leave()
-    discard(crowd.mesh, true) // the capsule shape is shared with the real players
-  }
-  crowd = null
-  status.crowd = ''
-  if (!n) return
-  const sim = createSimMesh({ degree: 6 })
-  const simRoom = await joinRoom('crowd', { nick, mesh: sim })
-  // packed round the start, a few metres apart: spread over the whole district, nobody would ever meet
-  const bots = addBots(sim, simRoom.roomId, n, { area: Math.max(60, Math.sqrt(n) * 4) })
-  const net = sim.stats(simRoom.roomId)
-  crowd = { sim, room: simRoom, bots, mesh: instanced(shape, 0xffffff, n), pop: new Float32Array(n), last: 0, about: `crowd: ${n} simulated · about ${net.linksPerMember.toFixed(0)} links each · ${net.hopsMax} hops across` }
-  status.crowd = crowd.about
-}
-
-// ---- physics: Rapier from chain -------------------------------------------------
-
-let physics = null
-async function setBalls(n) {
-  if (physics) {
-    discard(physics.mesh)
-    physics.events.free()
-    physics.world.free()
-  }
-  physics = null
-  status.physics = ''
-  if (!n) return
-  status.physics = 'physics: loading Rapier from chain'
-  drawHud()
-  let RAPIER
-  try {
-    RAPIER = await loadRapier()
-  } catch (err) {
-    status.physics = `physics: Rapier ${why(err)}`
-    return 0
-  }
-  const world = new RAPIER.World({ x: 0, y: -9.81, z: 0 })
-  // the balls land on the parcel beside the start, whose roof is their floor
-  const drop = { x: 20, z: 20 }
-  const floor = district.heightAt(drop.x, drop.z)
-  world.createCollider(RAPIER.ColliderDesc.cuboid(district.size.x, 0.5, district.size.z).setTranslation(0, floor - 0.5, 0))
-  const bodies = []
-  const side = Math.ceil(Math.cbrt(n))
-  for (let i = 0; i < n; i++) {
-    const body = world.createRigidBody(
-      RAPIER.RigidBodyDesc.dynamic().setTranslation(
-        drop.x + ((i % side) - side / 2) * 1.2,
-        floor + 12 + Math.floor(i / (side * side)) * 1.2,
-        drop.z + ((Math.floor(i / side) % side) - side / 2) * 1.2,
-      ),
-    )
-    world.createCollider(RAPIER.ColliderDesc.ball(0.45).setRestitution(0.5), body)
-    bodies.push(body)
-  }
-  // the player is a body too, moved by the game: balls bounce off it, and each touch is reported
-  const me = world.createRigidBody(RAPIER.RigidBodyDesc.kinematicPositionBased().setTranslation(player.position.x, player.position.y + 0.63, player.position.z))
-  const touch = world.createCollider(RAPIER.ColliderDesc.capsule(0.35, 0.28).setActiveEvents(RAPIER.ActiveEvents.COLLISION_EVENTS), me)
-  physics = { world, bodies, n, me, touch: touch.handle, events: new RAPIER.EventQueue(true), mesh: instanced(new THREE.SphereGeometry(0.45, 12, 8), 0x7fd18b, n), ms: 0, steps: 0 }
-  status.physics = `physics: ${n} balls`
 }
 
 // ---- BRC-420 models on the parcels -----------------------------------------------
@@ -275,10 +452,16 @@ async function setBalls(n) {
 // /content/<source id>. The chain says which sources are models: see src/brc420.js.
 
 const assets = { found: null, loaded: new Map(), placed: [], run: 0 }
+/** Make a placed model solid: a box round it that avatars walk round. */
+function block(holder) {
+  const box = new THREE.Box3().setFromObject(holder)
+  return solid.obstacle((box.min.x + box.max.x) / 2, box.min.y, (box.min.z + box.max.z) / 2, (box.max.x - box.min.x) / 2, (box.max.y - box.min.y) / 2, (box.max.z - box.min.z) / 2)
+}
 async function setAssets(n) {
   const run = ++assets.run
-  for (const holder of assets.placed) game.scene.remove(holder)
+  for (const holder of assets.placed) (root.remove(holder), holder.userData.unblock?.())
   assets.placed = []
+  for (let i = places.length - 1; i >= 0; i--) if (places[i].id.startsWith('model-')) places.splice(i, 1)
   status.assets = ''
   if (!n) return
   status.assets = `assets: reading ${BRC420_SOURCES.length} BRC-420 sources from chain`
@@ -289,13 +472,12 @@ async function setAssets(n) {
     const unread = skipped.unread === BRC420_SOURCES.length
     if (unread) assets.found = null // ask again next time
     status.assets = unread ? 'assets: the BRC-420 sources could not be read from chain' : `assets: none of the ${BRC420_SOURCES.length} listed BRC-420 sources is a glTF model`
-    return 0
+    return (S.assets = 0), controls?.refresh()
   }
 
-  // the parcels nearest the middle, where the player starts, shared out among the models
-  const top = new THREE.Vector3()
+  // the parcels nearest the middle, where you start, shared out among the models
   const parcels = layout.slots
-    .map((slot, i) => ({ i, span: slot.size * district.cell, far: district.slotTop(i, top).setY(0).length() }))
+    .map((slot, i) => ({ i, span: slot.size * district.cell, far: district.slotTop(i, spot).setY(0).length() }))
     .sort((a, b) => a.far - b.far)
     .slice(0, n)
   const wanted = models.slice(0, parcels.length)
@@ -325,48 +507,24 @@ async function setAssets(n) {
     assets.loaded.set(model.id, scene)
     bytes += model.bytes
     box.setFromObject(scene)
-    // this model on every parcel that falls to it
+    // this model on every parcel that falls to it, a third of the parcel wide so there is room to walk
     for (let p = m; p < parcels.length; p += wanted.length) {
       const { i, span } = parcels[p]
-      const fit = fitToParcel(box.min, box.max, span * 0.8, Math.max(2, span * 1.5))
+      const fit = fitToParcel(box.min, box.max, span * 0.3, span * 0.6)
       const inner = new THREE.Group().add(scene.clone(true))
       inner.scale.setScalar(fit.scale)
       inner.position.set(fit.x, fit.y, fit.z)
       const holder = new THREE.Group().add(inner)
-      holder.position.copy(district.slotTop(i, top)).y += 0.01 // clear of the roof it stands on
-      game.scene.add(holder)
+      holder.position.copy(district.slotTop(i, spot)).y += 0.01 // clear of the roof it stands on
+      root.add(holder)
+      if (solid) holder.userData.unblock = block(holder)
       assets.placed.push(holder)
+      // somewhere for avatars to discover, beside the model, not inside it
+      places.push({ id: `model-${i}`, name: `the ${model.name} on parcel ${layout.slots[i].parcelNumber}`, x: holder.position.x + span * 0.2, z: holder.position.z })
     }
   }
   report()
 }
-
-// ---- collisions: a pop and a ring where the player meets someone or something ------
-
-const REACH = 0.6 // two avatars this close have met, in metres
-const POP = 0.5 // seconds a pop lasts
-const ringShape = new THREE.RingGeometry(0.75, 1, 32).rotateX(-Math.PI / 2)
-const rings = Array.from({ length: 8 }, () => {
-  const mesh = new THREE.Mesh(ringShape, new THREE.MeshBasicMaterial({ color: 0xffd54a, transparent: true, opacity: 0, depthWrite: false }))
-  mesh.visible = false
-  game.scene.add(mesh)
-  return { mesh, age: 1 }
-})
-let bumps = 0
-let nextRing = 0
-let playerPop = 0
-/** The player has just met something at this place. */
-function bump(x, y, z) {
-  bumps++
-  if (playerPop > POP - 0.1) return // a pile of balls is one ring, not thirty
-  playerPop = POP
-  const ring = rings[nextRing++ % rings.length]
-  ring.age = 0
-  ring.mesh.position.set(x, y + 0.15, z)
-  ring.mesh.visible = true
-}
-/** How far through its squash and hop an avatar is, 0 to 1 and back, with `left` seconds to go. */
-const squash = (left) => Math.sin((Math.max(left, 0) / POP) * Math.PI)
 
 // ---- wallet, ownership, names ---------------------------------------------------
 
@@ -381,12 +539,10 @@ async function showAccount(account) {
   if (names.status === 'fulfilled' && names.value.length) parts.push(names.value.map((r) => r.name + '.0ns').join(', '))
   parts.push(owner.status === 'rejected' ? 'ownership not checked (chain not reachable)' : owner.value ? `owns ${bitmapNumber}.bitmap` : `does not own ${bitmapNumber}.bitmap`)
   status.wallet = parts.join(' · ')
-  if (owner.status === 'fulfilled' && owner.value) player.material.color.set(0xffd54a) // the owner walks in gold
   drawHud()
 }
 onAccount(showAccount).catch(() => {}) // the wallet SDK loads on first use: no chain, no wallet line
-
-button('Connect wallet', async () => {
+async function wallet() {
   status.wallet = 'wallet: connecting'
   drawHud()
   try {
@@ -396,76 +552,94 @@ button('Connect wallet', async () => {
     status.wallet = err.code === 'NO_WALLET' ? 'wallet: no Bitcoin wallet found in this browser' : `wallet: not connected (${why(err)})`
   }
   drawHud()
-})
-cycle('Crowd', 'crowd', count('crowd', GAME.crowd), [0, 200, 1000, 2000], setCrowd)
-cycle('Physics', 'balls', count('balls', 0), [0, 200, 1000], setBalls)
-cycle('Boxes', 'boxes', count('boxes', 0), [0, 20000, 100000], setBoxes)
-cycle('Assets', 'assets', count('assets', 0), [0, 10, 50, 200], setAssets)
-cycle('Renderer', 'gpu', firstRenderer, ['webgl', 'webgpu'], useRenderer)
-let speed = count('speed', 8) || 8
-cycle('Speed', 'speed', speed, [8, 40, 200], (v) => void (speed = v), ' m/s')
+}
 
-setBoxes(count('boxes', 0))
-await setCrowd(count('crowd', GAME.crowd))
-setBalls(count('balls', 0)).then(drawHud)
-setAssets(count('assets', 0)).then(drawHud)
-drawHud()
+// ---- controls: lil-gui from chain, in a panel that drops down from Menu ----------------------
+
+$('menu').onclick = () => {
+  $('panel').hidden = !$('panel').hidden
+  $('menu').textContent = $('panel').hidden ? 'Menu ▾' : 'Menu ▴'
+}
+const controls = await createControls($('panel'), libs.lilGui, remember)
+{
+  const sim = controls.folder('Simulation')
+  sim.action('Start', () => (society ? society.resume() : setPopulation(S.avatars || GAME.avatars)))
+  sim.action('Pause', () => society?.pause())
+  sim.action('Stop: all avatars leave', stopSociety)
+  sim.range('Avatars', S, 'avatars', 0, MOST.simulated, 1, setPopulation)
+  sim.choice('Mind', S, 'mind', MINDS, applyMind)
+  sim.range('Social activity', S, 'social', 0, 1, 0.05, applyMind)
+  sim.range('Conversation', S, 'talk', 0, 1, 0.05, applyMind)
+  sim.choice('Network', S, 'net', ['LumaMesh', 'simulated'], async () => (await stopSociety(), setPopulation(S.avatars)))
+  sim.action('Spawn all avatar types', spawnAllTypes)
+  const world = controls.folder('Stress and world', false)
+  world.choice('Bots', S, 'crowd', [0, 200, 1000, 2000], setCrowd)
+  world.choice('Physics balls', S, 'balls', [0, 200, 1000], setBalls)
+  world.choice('Boxes', S, 'boxes', [0, 20000, 100000], setBoxes)
+  world.choice('BRC-420 models', S, 'assets', [0, 10, 50, 200], setAssets)
+  world.choice('Renderer', S, 'gpu', ['webgl', 'webgpu'], useRenderer)
+  world.choice('Your speed m/s', S, 'speed', [8, 40, 200])
+  controls.folder('Wallet', false).action('Connect wallet', wallet)
+}
+
+setBoxes(S.boxes)
+setCrowd(S.crowd)
+setAssets(S.assets).then(drawHud)
+setPopulation(S.avatars)
 
 // ---- loop -----------------------------------------------------------------------
 
-let yaw = Math.PI / 4
 let frames = 0
+let frameMs = 0
 let since = performance.now()
+let panelAt = 0
 let drawn = { calls: 0, triangles: 0 }
 
-// fixed 60 times a second: movement and game rules go here
+// fixed 60 times a second: movement and the society's thinking go here
 function update(dt) {
   if (!ready) return
   const { x, y } = input.move
-  player.position.x += (x * Math.cos(yaw) - y * Math.sin(yaw)) * speed * dt
-  player.position.z -= (x * Math.sin(yaw) + y * Math.cos(yaw)) * speed * dt
-  player.position.y = district.heightAt(player.position.x, player.position.z)
-  const state = { x: player.position.x, y: player.position.y, z: player.position.z }
+  const dx = (x * Math.cos(me.heading) - y * Math.sin(me.heading)) * S.speed * dt
+  const dz = -(x * Math.sin(me.heading) + y * Math.cos(me.heading)) * S.speed * dt
+  me.speed = Math.hypot(dx, dz) / dt
+  if (me.body) {
+    const at = me.body.move(dx, dz)
+    me.x = at.x
+    me.z = at.z
+    if (at.met) bump(at.x, at.z, me.avatar, avatars.list.get(at.met))
+  } else (me.x += dx), (me.z += dz)
+  const state = { x: me.x, y: district.heightAt(me.x, me.z), z: me.z, h: Math.round((me.heading + Math.PI) * 100) / 100 }
   room?.setState(state)
+  labRoom?.setState(state)
   crowd?.room.setState(state)
-  if (physics) {
-    const t = performance.now()
-    physics.me.setNextKinematicTranslation({ x: state.x, y: state.y + 0.63, z: state.z })
-    physics.world.step(physics.events)
-    physics.events.drainCollisionEvents((a, b, started) => {
-      if (started && (a === physics.touch || b === physics.touch)) bump(state.x, state.y, state.z)
-    })
-    physics.ms += performance.now() - t
-    physics.steps++
-  }
+  society?.tick(dt)
+  solid?.step((tag) => {
+    const hit = tag === 'me' ? me : society?.agents.find((a) => a.id === tag)
+    if (hit) bump(hit.x, hit.z, avatars.list.get(tag))
+  })
 }
 
-// once per drawn frame: camera and other players
+// once per drawn frame: the camera, and everyone where they now are
 function frame(alpha, dt) {
   if (!ready) return
-  yaw -= input.look().dx * 0.005
-  const p = player.position
-  game.camera.position.set(p.x + Math.sin(yaw) * 9, p.y + 6, p.z + Math.cos(yaw) * 9)
-  game.camera.lookAt(p.x, p.y + 1, p.z)
+  const began = performance.now()
+  me.heading -= input.look().dx * 0.005
+  const y = district.heightAt(me.x, me.z)
+  game.camera.position.set(me.x + Math.sin(me.heading) * 9, y + 6, me.z + Math.cos(me.heading) * 9)
+  game.camera.lookAt(me.x, y + 1, me.z)
+  me.avatar.pose(me.x, me.z, me.heading + Math.PI, me.speed, dt)
 
   if (room) {
-    for (const peer of room.peers.values()) {
-      const state = peer.sample()
-      if (!state) continue
-      if (!others.has(peer.id)) others.set(peer.id, addAvatar(0xf7931a))
-      const mesh = others.get(peer.id)
-      const left = (mesh.userData.pop = (mesh.userData.pop || 0) - dt)
-      if (left <= 0 && Math.hypot(state.x - p.x, state.z - p.z) < REACH) (mesh.userData.pop = POP), bump(state.x, state.y, state.z)
-      const k = squash(mesh.userData.pop)
-      mesh.scale.set(1 + 0.45 * k, 1 - 0.35 * k, 1 + 0.45 * k)
-      mesh.position.set(state.x, state.y + 0.7 * k, state.z)
-    }
-    for (const [id, mesh] of others)
-      if (!room.peers.has(id)) {
-        game.scene.remove(mesh)
-        others.delete(id)
-      }
+    drawPeers(room, dt)
+    for (const avatar of avatars.list.values()) if (avatar.room === room && !room.peers.has(avatar.peer)) avatar.remove()
     if (!status.players.startsWith(room.peers.size + ' ')) showPlayers()
+  }
+  if (society) {
+    // this page's own avatars are drawn where they are; anyone else in the room, where the network says
+    const mine = new Set(society.agents.map((a) => a.id))
+    for (const agent of society.agents) avatars.list.get(agent.id)?.pose(agent.x, agent.z, agent.heading, society.running ? agent.speed : 0, dt, near(agent.x, agent.z))
+    drawPeers(labRoom, dt, mine)
+    for (const avatar of avatars.list.values()) if (avatar.room === labRoom && !labRoom.peers.has(avatar.peer)) avatar.remove()
   }
 
   if (crowd) {
@@ -477,25 +651,20 @@ function frame(alpha, dt) {
         crowd.mesh.setMatrixAt(i++, matrix.makeTranslation(0, -1000, 0))
         continue
       }
-      const y = district.heightAt(s.x, s.z)
       // walked into: it squashes and hops
-      if (crowd.pop[i] <= 0 && Math.abs(s.x - p.x) < REACH && Math.abs(s.z - p.z) < REACH && Math.hypot(s.x - p.x, s.z - p.z) < REACH) (crowd.pop[i] = POP), bump(s.x, y, s.z)
-      const k = crowd.pop[i] > 0 ? squash((crowd.pop[i] -= dt)) : 0
-      crowd.mesh.setMatrixAt(i++, matrix.makeScale(1 + 0.45 * k, 1 - 0.35 * k, 1 + 0.45 * k).setPosition(s.x, y + 0.7 * k, s.z))
+      if (crowd.pop[i] <= 0 && Math.abs(s.x - me.x) < 0.6 && Math.abs(s.z - me.z) < 0.6) (crowd.pop[i] = 0.5), bump(s.x, s.z, me.avatar)
+      const k = crowd.pop[i] > 0 ? Math.sin((Math.max((crowd.pop[i] -= dt), 0) / 0.5) * Math.PI) : 0
+      crowd.mesh.setMatrixAt(i++, matrix.makeScale(1 + 0.45 * k, 1 - 0.35 * k, 1 + 0.45 * k).setPosition(s.x, district.heightAt(s.x, s.z) + 0.7 * k, s.z))
     }
     crowd.mesh.instanceMatrix.needsUpdate = true
   }
-  if (physics) {
-    physics.bodies.forEach((body, i) => {
+  if (balls) {
+    balls.bodies.forEach((body, i) => {
       const t = body.translation()
-      physics.mesh.setMatrixAt(i, matrix.makeTranslation(t.x, t.y, t.z))
+      balls.mesh.setMatrixAt(i, matrix.makeTranslation(t.x, t.y, t.z))
     })
-    physics.mesh.instanceMatrix.needsUpdate = true
+    balls.mesh.instanceMatrix.needsUpdate = true
   }
-
-  // the player's own squash, and the rings spreading from each meeting
-  const k = squash((playerPop -= dt))
-  player.scale.set(1 + 0.3 * k, 1 - 0.25 * k, 1 + 0.3 * k)
   for (const ring of rings) {
     if (ring.age >= 1) continue
     ring.age += dt / 0.6
@@ -512,21 +681,49 @@ function frame(alpha, dt) {
   })
   frames++
   const now = performance.now()
+  frameMs += now - began
+  if (now - panelAt > 500) {
+    panelAt = now
+    drawInspector()
+    lines($('feed'), feed)
+  }
   if (now - since < 1000) return
   const secs = (now - since) / 1000
-  status.perf = ` · ${Math.round(frames / secs)} fps · ${drawn.calls} draw calls · ${drawn.triangles.toLocaleString()} triangles` + (bumps ? ` · ${bumps} collisions` : '')
+  // drawing and network are measured apart: frames and frame time here, messages and thinking time below
+  status.perf = ` · ${Math.round(frames / secs)} fps · ${drawn.calls} draw calls · ${drawn.triangles.toLocaleString()} triangles · page code ${(frameMs / frames).toFixed(1)} ms a frame`
+  if (society) {
+    const t = society.traffic
+    status.net =
+      `network: ${S.net === 'simulated' ? 'SIMULATED mesh' : 'Lumamesh'} · ${society.agents.length} avatars${society.running ? '' : ' (paused)'} · ` +
+      `${Math.round(t.rate.state)} state + ${t.rate.chat.toFixed(1)} talk /s · ${(t.rate.bytes / 1024).toFixed(1)} KB/s · ${t.dropped} refused · thinking ${t.ms.toFixed(1)} ms/s`
+    // anything that is not as it should be, said once, plainly
+    status.note = [
+      status.netNote && `${status.netNote} the society runs on the simulated mesh`,
+      avatars.model.startsWith('capsules') && 'avatars are capsules: the Alex model could not be read from chain',
+      status.types,
+      S.mind === MINDS[2] && !globalThis.NEXUS_LLM && 'no language model is set, so avatars use their own minds',
+    ]
+      .filter(Boolean)
+      .join(' · ')
+  }
   if (crowd) {
     const got = crowd.sim.counters.deliveries
     status.crowd = `${crowd.about} · ${Math.round((got - crowd.last) / secs).toLocaleString()} packets in /s`
     crowd.last = got
   }
-  if (physics?.steps) {
-    status.physics = `physics: ${physics.n} balls · ${(physics.ms / physics.steps).toFixed(1)} ms a step`
-    physics.ms = physics.steps = 0
-  }
+  if (solid) status.physics = 'physics: solid (Rapier)' + (balls ? ` · ${balls.n} balls` : '') + (bumps ? ` · ${bumps} collisions` : '')
   frames = 0
+  frameMs = 0
   since = now
   drawHud()
+}
+
+// a handle for the browser console: NEXUS_LAB.society.agents, NEXUS_LAB.select(agent)
+globalThis.NEXUS_LAB = {
+  get society() {
+    return society
+  },
+  select,
 }
 
 ready = true
