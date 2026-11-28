@@ -236,3 +236,16 @@ test('every candidate is looked up, and each real avatar document is reported as
     { key: 5, name: 'name two', source: 'two', model: id('e'), textures: [] },
   ])
 })
+
+test('an avatar whose join never answers is given up on, and the society keeps those it has', async () => {
+  const sim = createSimMesh()
+  let joins = 0
+  let lateLeft = false
+  const join = (room, opts) => (++joins <= 2 ? joinRoom(room, { ...opts, mesh: sim }) : new Promise((done) => setTimeout(() => done({ leave: () => (lateLeft = true) }), 150)))
+  const society = createSociety({ join, roomId: 'society-slow', joinSeconds: 0.05 })
+  await assert.rejects(society.spawn([{}, {}, {}, {}]), /no answer from the network/)
+  assert.equal(society.agents.length, 2)
+  await new Promise((r) => setTimeout(r, 250))
+  assert.equal(lateLeft, true, 'a connection that turns up late is closed, not left open')
+  society.stop()
+})

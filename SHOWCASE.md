@@ -68,7 +68,7 @@ The list is what makes the build about 79 KB after brotli rather than 30 KB: eac
 
 ## Thousands of Alexes
 
-**Bots** in the menu adds up to 5,000 simulated players. Up to 1,000 of those nearest you are drawn as the Alex model, in up to eight of the skins found so far; the rest are capsules. They are instanced: every part of the model is drawn once for all of them, which is what lets there be thousands, and it means they stand in the model's rest pose with no skeleton each. They wander and send their positions over the simulated mesh. They do not think or talk: the avatars with minds are the society above.
+**Bots** in the menu adds up to 5,000 simulated players. Every one is drawn as the Alex model, in up to eight of the skins found so far. They are instanced: every part of the model is drawn once for all of them, which is what lets there be thousands, and it means they stand in the model's rest pose with no skeleton each. They wander and send their positions over the simulated mesh. They do not think or talk: the avatars with minds are the society above.
 
 ## What is simulated
 

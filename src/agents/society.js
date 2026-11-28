@@ -18,7 +18,18 @@ import { createAgent, validChat, LIMITS } from './brain.js'
 const NAMES = ['Mira', 'Tobi', 'Ansel', 'Juno', 'Kato', 'Lena', 'Odo', 'Pia', 'Rafe', 'Suki', 'Tam', 'Uli', 'Vero', 'Wren', 'Xan', 'Yara', 'Zeb', 'Bix', 'Cleo', 'Dov']
 const HUMAN_RANGE = 15 // metres: a person speaking this close is speaking to the avatars around them
 
-export function createSociety({ join, roomId, secret, places = [], area = 60, seed = 1, hz = 5, llm, clock = () => performance.now() / 1000 }) {
+/** A join that has not answered in `seconds` is given up on. If it answers later, that connection is closed. */
+function inTime(joining, seconds) {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      joining.then((late) => late.leave()).catch(() => {})
+      reject(new Error(`no answer from the network in ${seconds} seconds`))
+    }, seconds * 1000)
+    joining.then(resolve, reject).finally(() => clearTimeout(timer))
+  })
+}
+
+export function createSociety({ join, roomId, secret, places = [], area = 60, seed = 1, hz = 5, llm, joinSeconds = 20, clock = () => performance.now() / 1000 }) {
   const agents = []
   const settings = { social: 0.6, chat: 0.5, intelligence: 1 }
   const traffic = { chatOut: 0, chatIn: 0, bytesOut: 0, bytesIn: 0, dropped: 0, log: [], rate: { chat: 0, bytes: 0, state: 0 }, ms: 0 }
@@ -53,7 +64,7 @@ export function createSociety({ join, roomId, secret, places = [], area = 60, se
         const angle = n * 2.4
         const far = 4 + Math.sqrt(n) * 3
         const agent = createAgent({ name: who, kind, seed: `${seed}-${n}`, x: Math.cos(angle) * far, z: Math.sin(angle) * far })
-        const room = await join(roomId, { nick: who, secret, hz })
+        const room = await inTime(join(roomId, { nick: who, secret, hz }), joinSeconds)
         if (agents.some((other) => other.id === room.id)) {
           room.leave()
           throw new Error('this network gives one identity to the whole page, so each avatar cannot have its own')

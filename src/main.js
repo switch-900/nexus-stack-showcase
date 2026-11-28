@@ -339,14 +339,17 @@ function setPopulation(n) {
     }
     for (let i = have; i < n; i++) {
       status.net = `network: avatar ${i + 1} of ${n} is joining ${S.net === 'simulated' ? 'the simulated mesh' : 'Lumamesh'}`
+      note(`${i} of ${n} avatars`)
       drawHud()
       const [agent] = await society.spawn([{ kind: rarest() }])
       avatars.add(agent.id, { name: agent.name, kind: agent.kind })
       if (solid) agent.body = solid.character(agent.x, agent.z, agent.id)
     }
     S.avatars = society.agents.length
+    note('')
     controls?.refresh()
   }).catch((err) => {
+    note(`${society?.agents.length || 0} avatars: no more could join`)
     status.net = `network: ${society?.agents.length || 0} avatars joined, then the next could not (${why(err)})`
     S.avatars = society?.agents.length || 0
     controls?.refresh()
@@ -452,18 +455,18 @@ async function setCrowd(n) {
   status.crowd = crowd.about
   crowdLook()
 }
-/** Up to 1,000 of the bots nearest you are drawn as Alex, in up to eight of the skins found so far. The rest stay capsules. */
+/** Every bot is drawn as Alex, in up to eight of the skins found so far. A capsule shows only until the model has arrived. */
 let lookTimer = 0
 function crowdLook() {
   const mine = crowd
   if (!mine) return
   const keys = [...avatars.types.keys()].slice(0, 8)
-  avatars.crowd(Math.min(mine.n, 1000), keys).then((look) => {
+  avatars.crowd(mine.n, keys).then((look) => {
     if (crowd !== mine) return look?.remove()
     mine.look?.remove()
     mine.look = look
     mine.skins = keys.length
-    if (look && !mine.about.includes('Alex')) mine.about += ` · near ones are Alex (${short(look.triangles)} triangles each)`
+    if (look && !mine.about.includes('Alex')) mine.about += ` · all drawn as Alex (${short(look.triangles)} triangles each)`
   })
 }
 
@@ -607,9 +610,14 @@ async function wallet() {
 
 // The screen is left clear: the figures, the controls, what is being said, the box to
 // speak in and an avatar's mind are all in the menu. Only the stick stays out.
-function openMenu(open) {
+let menuNote = '' // the one thing shown outside the menu: how far a change that takes time has got
+function openMenu(open = !$('drawer').hidden) {
   $('drawer').hidden = !open
-  $('menu').textContent = open ? 'Menu ▴' : 'Menu ▾'
+  $('menu').textContent = (open ? 'Menu ▴' : 'Menu ▾') + (menuNote ? ' · ' + menuNote : '')
+}
+function note(text) {
+  menuNote = text
+  openMenu()
 }
 $('menu').onclick = () => openMenu($('drawer').hidden)
 const controls = await createControls($('panel'), libs.lilGui, remember)
@@ -716,8 +724,8 @@ function frame(alpha, dt) {
       // walked into: it squashes and hops
       if (crowd.pop[i] <= 0 && Math.abs(s.x - me.x) < 0.6 && Math.abs(s.z - me.z) < 0.6) (crowd.pop[i] = 0.5), bump(s.x, s.z, me.avatar)
       const k = crowd.pop[i] > 0 ? Math.sin((Math.max((crowd.pop[i] -= dt), 0) / 0.5) * Math.PI) : 0
-      // near you it is an Alex; further off, or once the Alexes are used up, a capsule
-      if (crowd.look && Math.abs(s.x - me.x) < 80 && Math.abs(s.z - me.z) < 80 && crowd.look.put(i, s.x, ground + 0.7 * k, s.z, crowd.was[o + 2])) crowd.mesh.setMatrixAt(i++, matrix.makeTranslation(0, -1000, 0))
+      // an Alex, once the model has arrived; a capsule only until then
+      if (crowd.look?.put(i, s.x, ground + 0.7 * k, s.z, crowd.was[o + 2])) crowd.mesh.setMatrixAt(i++, matrix.makeTranslation(0, -1000, 0))
       else crowd.mesh.setMatrixAt(i++, matrix.makeScale(1 + 0.45 * k, 1 - 0.35 * k, 1 + 0.45 * k).setPosition(s.x, ground + 0.7 * k, s.z))
     }
     crowd.look?.end()
