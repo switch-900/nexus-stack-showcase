@@ -92,6 +92,8 @@ const ACTS = [
     sky: { time: 0.72, storm: 0, rain: 0, snow: 0 },
     scale: 'day',
     enter: (w) => ((w.S.balls = 1000), w.set.balls(1000)),
+    // the balls are cleared away again, so they are not lying about in the next acts
+    leave: (w) => ((w.S.balls = w.ballsBefore), w.set.balls(w.ballsBefore)),
   },
   {
     name: 'The models',
@@ -136,6 +138,7 @@ export function createShow(world) {
   }
   let gsap = null
   let music = null
+  let tone = null
   let elapsed = 0
   let before = null
   const slides = [] // moves in progress, when there is no GSAP to make them
@@ -202,6 +205,7 @@ export function createShow(world) {
     if (show.running) return
     show.running = true
     before = { crowd: w.S.crowd, balls: w.S.balls, want: { ...w.weather.want } }
+    w.ballsBefore = before.balls
     // each library is asked for on its own, and the show does not wait for any of them
     const bring = (name, load, use) =>
       load()
@@ -210,6 +214,7 @@ export function createShow(world) {
     bring('GSAP', w.libs.gsap, (lib) => (gsap = lib))
     bring('tooloud', w.libs.tooloud, (lib) => (w.weather.noise = (x, y) => lib.Perlin.noise(x, y, 0)))
     bring('Tone.js', w.libs.tone, (Tone) => {
+      tone = Tone
       music = startMusic(Tone)
       music.scale(ACTS[show.act]?.scale)
       w.weather.onThunder = music.thunder
@@ -255,6 +260,20 @@ export function createShow(world) {
     }
   }
 
+  /** Jump straight to an act. */
+  show.go = (index) => show.running && enter(((index % ACTS.length) + ACTS.length) % ACTS.length)
+  /** How far through the act it is, 0 to 1. */
+  show.progress = () => (show.running ? Math.min(1, elapsed / ACTS[show.act].seconds) : 0)
+  /**
+   * A browser only lets a page make sound after a press. A show that started by
+   * itself is silent until this is called from one.
+   */
+  show.unmute = () => {
+    const state = tone?.getContext?.().state ?? tone?.context?.state
+    if (show.running && tone && state !== 'running') tone.start?.()
+  }
+  /** Each act's name and what it shows, with the facts filled in. */
+  show.programme = () => ACTS.map((act) => ({ name: act.name, note: act.note.replace(/\{(\w+)\}/g, (_, key) => w.facts()[key] ?? '') }))
   show.acts = ACTS
   return show
 }

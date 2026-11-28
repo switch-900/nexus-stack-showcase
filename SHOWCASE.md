@@ -26,7 +26,7 @@ Every setting changes in place, without reloading the page, and is kept in the a
 
 ## The show
 
-**▶ Play the show** in the menu, and watch: eight acts, about two minutes, then round again. Nothing else to press. Add `?show=1` to the address to start it on load (silent, because a browser only allows sound after a press).
+The show plays by itself when the page opens: eight acts, about two minutes, then round again. It is silent until the first press anywhere, because a browser only allows sound after one. While it plays the screen is the show's: the joystick is hidden, and on the test page so is the Ready to inscribe button with its fee notice; both come back when the show stops. The menu lists the acts, with the one playing marked and a bar for how far through it is; tap an act to jump to it, or **Stop the show** to walk about yourself. Stopping it, or `?show=0` in the address, keeps it off.
 
 | Act | What happens |
 |---|---|

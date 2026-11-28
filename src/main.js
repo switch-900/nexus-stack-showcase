@@ -15,7 +15,7 @@
 // Scale: a 1x1 parcel is 100 m by 100 m, and avatars are person-sized.
 // Settings change in place (the page never reloads) and are kept in the address:
 //   ?bitmap=840000 ?nick=alice ?avatars=8 ?mind=1 ?social=0.6 ?talk=0.5 ?net=LumaMesh
-//   ?lab=<code> ?crowd=1000 ?balls=500 ?boxes=20000 ?assets=50 ?speed=40 ?gpu=webgpu
+//   ?show=0 (the show plays by itself unless this is given) ?lab=<code> ?crowd=1000 ?balls=500 ?boxes=20000 ?assets=50 ?speed=40 ?gpu=webgpu
 //
 // What avatars may never do: touch a wallet, sign, buy or inscribe. The code that
 // runs them (src/agents/) imports none of that.
@@ -639,16 +639,46 @@ const show = createShow({
   caption: (text) => (($('caption').textContent = text), ($('caption').hidden = !text)),
   facts: () => ({ bitmap: bitmapNumber, drops: '7,000', crowd: '2,000', net: S.net === 'simulated' ? 'the simulated mesh' : 'Lumamesh' }),
 })
-function playShow() {
-  Object.assign(showCam, { x: me.x, z: me.z, heading: me.heading, pitch: me.pitch, far: me.far })
-  show.start()
+function playShow(at) {
+  if (!show.running) {
+    Object.assign(showCam, { x: me.x, z: me.z, heading: me.heading, pitch: me.pitch, far: me.far })
+    show.start()
+    remember('show', 1)
+  }
+  if (Number.isInteger(at)) show.go(at)
+  // while the show runs the screen is the show's: no stick, and the test page's inscribe button steps aside
+  document.body.classList.add('show')
   openMenu(false)
+  drawActs()
 }
 function stopShow() {
   show.stop()
+  remember('show', 0)
+  document.body.classList.remove('show')
   setWeather()
   controls?.refresh()
+  drawActs()
 }
+// the show in the menu: one button to play or stop, and every act to jump to
+const programme = show.programme()
+$('acts').append(
+  Object.assign(document.createElement('button'), { id: 'play', onclick: () => (show.running ? stopShow() : playShow()) }),
+  ...programme.map((act, i) => {
+    const row = Object.assign(document.createElement('button'), { className: 'act', onclick: () => playShow(i) })
+    row.append(Object.assign(document.createElement('b'), { textContent: i + 1 }), Object.assign(document.createElement('span'), { textContent: act.name }), Object.assign(document.createElement('small'), { textContent: act.note }))
+    return row
+  }),
+)
+function drawActs() {
+  $('play').textContent = show.running ? '■  Stop the show' : '▶  Play the show'
+  ;[...$('acts').querySelectorAll('.act')].forEach((row, i) => {
+    row.classList.toggle('on', i === show.act)
+    row.style.setProperty('--done', i === show.act ? Math.round(show.progress() * 100) + '%' : '0%')
+  })
+}
+drawActs()
+// a show that began by itself is silent until the first press anywhere
+addEventListener('pointerdown', () => show.unmute())
 setWeather()
 
 // ---- controls: lil-gui from chain, in a panel that drops down from Menu ----------------------
@@ -667,9 +697,6 @@ function note(text) {
 $('menu').onclick = () => openMenu($('drawer').hidden)
 const controls = await createControls($('panel'), libs.lilGui, remember)
 {
-  const play = controls.folder('Show')
-  play.action('▶ Play the show', playShow)
-  play.action('■ Stop the show', stopShow)
   const sim = controls.folder('Simulation')
   sim.action('Start', () => (society ? society.resume() : setPopulation(S.avatars || GAME.avatars)))
   sim.action('Pause', () => society?.pause())
@@ -696,7 +723,7 @@ setBoxes(S.boxes)
 setCrowd(S.crowd)
 setAssets(S.assets)
 setPopulation(S.avatars)
-if (params.get('show') === '1') playShow() // no sound this way: a browser only allows sound after a press
+if (params.get('show') !== '0') playShow() // the show plays by itself; ?show=0, or stopping it, keeps it off
 
 // ---- loop -----------------------------------------------------------------------
 
@@ -814,6 +841,7 @@ function frame(alpha, dt) {
     panelAt = now
     drawInspector()
     lines($('feed'), feed)
+    if (show.running && !$('drawer').hidden) drawActs()
   }
   if (now - since < 1000) return
   const secs = (now - since) / 1000
