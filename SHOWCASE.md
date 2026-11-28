@@ -16,12 +16,38 @@ A Bitmap district at real scale (a 1x1 parcel is 100 m by 100 m, `parcelMetres` 
 | Rapier | The solid world: avatars and models block you and each other, balls bounce off everything | Rapier, through `loadRapier()` |
 | glTF loader | The Alex avatar model; BRC-420 models stood on parcels | `gltf-draco`, `/content/<id>` |
 | lil-gui | The controls, in the panel under **Menu** | `lil-gui` |
+| GSAP, Tone.js, tooloud | **The show**: camera moves, music, wind | `gsap`, `tone`, `tooloud` |
 | Wallet, 0NS | **Connect wallet**, then your address and `.0ns` names | `nexus-wallet`, `0ns` |
 | WebGPU renderer | **Renderer** | `three/webgpu` |
 
 Every setting changes in place, without reloading the page, and is kept in the address so any state can be shared as a link:
 
-`?bitmap=840000` `?nick=alice` `?avatars=8` `?mind=1` `?social=0.6` `?talk=0.5` `?net=simulated` `?lab=<code>` `?crowd=1000` `?balls=500` `?boxes=20000` `?assets=50` `?speed=40` `?gpu=webgpu`
+`?bitmap=840000` `?nick=alice` `?avatars=8` `?mind=1` `?social=0.6` `?talk=0.5` `?net=simulated` `?lab=<code>` `?crowd=1000` `?balls=500` `?boxes=20000` `?assets=50` `?speed=40` `?weather=storm` `?hour=18` `?show=1` `?gpu=webgpu`
+
+## The show
+
+**▶ Play the show** in the menu, and watch: eight acts, about two minutes, then round again. Nothing else to press. Add `?show=1` to the address to start it on load (silent, because a browser only allows sound after a press).
+
+| Act | What happens |
+|---|---|
+| The block | From high above, every parcel lights in the order its transaction was mined |
+| A day | The sun crosses the sky, night falls, the stars come out |
+| Storm | Cloud, 7,000 raindrops on the wind, lightning, and thunder that arrives later the further off it struck |
+| Snow | The wind drops and it snows |
+| The society | The camera goes to whichever avatar spoke last and stays with them |
+| The crowd | 2,000 more avatars |
+| Physics | A thousand balls into the solid world |
+| The models | A flight from one BRC-420 model to the next |
+
+The show (`src/show.js`) does nothing a person could not do from the menu: each act calls the same settings. Stopping it puts the weather, the parcel colours, the bots and the balls back as they were. It brings in three more libraries from chain, each on its own and each allowed to fail:
+
+| Library | Used for | Without it |
+|---|---|---|
+| GSAP | Every camera move and weather change is a tween | The moves are eased by a few lines in the show |
+| Tone.js | Music written as it plays, in a scale and tempo for each act; rain as filtered noise; thunder | Silence |
+| tooloud | Perlin noise for the wind's gusts and direction | A sine wave |
+
+The sky and weather (`src/weather.js`) are there all the time: **Weather** and **Hour of the day** are in the menu under Stress and world.
 
 ## The avatars
 

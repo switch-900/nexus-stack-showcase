@@ -9,6 +9,7 @@
 //   Rapier          the solid world: avatars and models block you, balls bounce off all
 //   glTF loader     the Alex avatar model, and BRC-420 models stood on parcels
 //   lil-gui         the controls
+//   GSAP, Tone.js, tooloud   the show: camera moves, music written as it plays, wind
 //   wallet, 0NS     Connect wallet, then your address and your .0ns names
 //
 // Scale: a 1x1 parcel is 100 m by 100 m, and avatars are person-sized.
@@ -30,6 +31,8 @@ import { createAvatars, discoverTypes } from './agents/avatars.js'
 import { AVATAR_CANDIDATES } from './agents/registry.js'
 import { createControls, lines } from './controls.js'
 import { createTouch } from './touch.js'
+import { createWeather } from './weather.js'
+import { createShow } from './show.js'
 import { GAME } from './config.js'
 
 const params = new URLSearchParams(location.search)
@@ -59,6 +62,8 @@ const S = {
   boxes: Math.floor(num('boxes', 0)),
   assets: Math.floor(num('assets', GAME.models)),
   speed: num('speed', 8) || 8,
+  weather: ['clear', 'rain', 'storm', 'snow'].includes(params.get('weather')) ? params.get('weather') : 'clear',
+  hour: Math.min(24, num('hour', 10)),
   gpu: params.get('gpu') === 'webgpu' ? 'webgpu' : 'webgl',
 }
 const MOST = 500 // as far as the Avatars slider goes. Nothing else limits it: on Lumamesh each avatar holds real connections, and the browser decides how many it can keep
@@ -135,7 +140,17 @@ const sun = new THREE.DirectionalLight(0xffe2b8, 1.7)
 sun.position.set(0.6, 1.2, 0.4)
 // the ground the parcels stand on, seen in the seams
 const ground = new THREE.Mesh(new THREE.PlaneGeometry(district.size.x, district.size.z).rotateX(-Math.PI / 2), new THREE.MeshStandardMaterial({ color: 0x0b0f18 }))
-root.add(district.mesh, ground, sun, new THREE.HemisphereLight(0xbfd4ff, 0x1a1208, 0.6))
+const sky = new THREE.HemisphereLight(0xbfd4ff, 0x1a1208, 0.6)
+root.add(district.mesh, ground, sun, sky)
+
+// ---- sky and weather ----------------------------------------------------------------
+
+const weather = createWeather({ root, sun, sky, getScene: () => game.scene, heightAt: district.heightAt })
+const SKIES = { clear: { storm: 0, rain: 0, snow: 0 }, rain: { storm: 0.5, rain: 1, snow: 0 }, storm: { storm: 1, rain: 1, snow: 0 }, snow: { storm: 0.25, rain: 0, snow: 1 } }
+function setWeather() {
+  if (show?.running) return // the show has the sky while it runs
+  Object.assign(weather.want, SKIES[S.weather], { time: (S.hour % 24) / 24 })
+}
 
 const matrix = new THREE.Matrix4()
 const spot = new THREE.Vector3()
@@ -265,7 +280,7 @@ function drawPeers(from, dt, mine) {
     if (Math.hypot(s.x - me.x, s.z - me.z) < 0.6) bump(s.x, s.z, avatar, me.avatar)
   }
 }
-const near = (x, z) => Math.abs(x - me.x) < 150 && Math.abs(z - me.z) < 150 // only these are animated
+const near = (x, z) => Math.abs(x - view.x) < 150 && Math.abs(z - view.z) < 150 // only those near what the camera is on are animated
 
 // ---- the society ------------------------------------------------------------------------
 // Every avatar joins the society's room itself. On Lumamesh that is a real connection
@@ -606,6 +621,36 @@ async function wallet() {
   drawHud()
 }
 
+// ---- the show: one button, and everything happens ---------------------------------------------
+
+const showCam = { x: 0, z: 0, heading: 0, pitch: 0.5, far: 10 }
+let view = me // what the camera is on: you, or the show's own point
+const show = createShow({
+  cam: showCam,
+  weather,
+  district,
+  layout,
+  span: Math.max(district.size.x, district.size.z),
+  S,
+  society: () => society,
+  models: () => models.placed,
+  set: { population: setPopulation, crowd: setCrowd, balls: setBalls },
+  libs: { gsap: libs.gsap, tone: libs.tone, tooloud: libs.tooloud },
+  caption: (text) => (($('caption').textContent = text), ($('caption').hidden = !text)),
+  facts: () => ({ bitmap: bitmapNumber, drops: '7,000', crowd: '2,000', net: S.net === 'simulated' ? 'the simulated mesh' : 'Lumamesh' }),
+})
+function playShow() {
+  Object.assign(showCam, { x: me.x, z: me.z, heading: me.heading, pitch: me.pitch, far: me.far })
+  show.start()
+  openMenu(false)
+}
+function stopShow() {
+  show.stop()
+  setWeather()
+  controls?.refresh()
+}
+setWeather()
+
 // ---- controls: lil-gui from chain, in a panel that drops down from Menu ----------------------
 
 // The screen is left clear: the figures, the controls, what is being said, the box to
@@ -622,6 +667,9 @@ function note(text) {
 $('menu').onclick = () => openMenu($('drawer').hidden)
 const controls = await createControls($('panel'), libs.lilGui, remember)
 {
+  const play = controls.folder('Show')
+  play.action('▶ Play the show', playShow)
+  play.action('■ Stop the show', stopShow)
   const sim = controls.folder('Simulation')
   sim.action('Start', () => (society ? society.resume() : setPopulation(S.avatars || GAME.avatars)))
   sim.action('Pause', () => society?.pause())
@@ -639,6 +687,8 @@ const controls = await createControls($('panel'), libs.lilGui, remember)
   world.choice('3D models', S, 'assets', [0, 24, 100, 400, 2000], setAssets)
   world.choice('Renderer', S, 'gpu', ['webgl', 'webgpu'], useRenderer)
   world.choice('Your speed m/s', S, 'speed', [8, 40, 200])
+  world.choice('Weather', S, 'weather', Object.keys(SKIES), setWeather)
+  world.range('Hour of the day', S, 'hour', 0, 24, 0.5, setWeather)
   controls.folder('Wallet', false).action('Connect wallet', wallet)
 }
 
@@ -646,6 +696,7 @@ setBoxes(S.boxes)
 setCrowd(S.crowd)
 setAssets(S.assets)
 setPopulation(S.avatars)
+if (params.get('show') === '1') playShow() // no sound this way: a browser only allows sound after a press
 
 // ---- loop -----------------------------------------------------------------------
 
@@ -683,15 +734,19 @@ function update(dt) {
 function frame(alpha, dt) {
   if (!ready) return
   const began = performance.now()
-  // the camera swings round you: left-right, up-down, and in and out
+  // the camera swings round you, or during the show round whatever the show is on:
+  // left-right, up-down, and in and out
+  show.update(dt)
+  view = show.running ? showCam : me
   const turn = input.orbit()
-  me.heading -= turn.dx * 0.006
-  me.pitch = Math.max(0.06, Math.min(1.45, me.pitch + turn.dy * 0.005))
-  me.far = Math.max(2.5, Math.min(150, me.far * turn.zoom))
-  const y = district.heightAt(me.x, me.z) + 1.4
-  const flat = Math.cos(me.pitch) * me.far
-  game.camera.position.set(me.x + Math.sin(me.heading) * flat, y + Math.sin(me.pitch) * me.far, me.z + Math.cos(me.heading) * flat)
-  game.camera.lookAt(me.x, y, me.z)
+  view.heading -= turn.dx * 0.006
+  view.pitch = Math.max(0.06, Math.min(1.45, view.pitch + turn.dy * 0.005))
+  view.far = Math.max(2.5, Math.min(show.running ? 30000 : 150, view.far * turn.zoom))
+  const y = district.heightAt(view.x, view.z) + 1.4
+  const flat = Math.cos(view.pitch) * view.far
+  game.camera.position.set(view.x + Math.sin(view.heading) * flat, y + Math.sin(view.pitch) * view.far, view.z + Math.cos(view.heading) * flat)
+  game.camera.lookAt(view.x, y, view.z)
+  weather.update(dt, view)
   me.avatar.pose(me.x, me.z, me.heading + Math.PI, me.speed, dt)
 
   if (room) {
@@ -773,6 +828,7 @@ function frame(alpha, dt) {
     status.note = [
       status.netNote && `${status.netNote} running on the simulated mesh`,
       found.unread && `${found.unread} avatar candidates could not be read from chain`,
+      show.running && 'show: ' + Object.entries(show.using).map(([name, ok]) => `${name} ${ok ? 'loaded' : 'could not be read from chain'}`).join(' · '),
       // anything that would not load, with the loader's own reason, so a screenshot says what went wrong
       ...[...avatars.problems].slice(0, 3).map(([what, reason]) => `could not load ${what}: ${reason}`.slice(0, 150)),
       S.mind === MINDS[2] && !globalThis.NEXUS_LLM && 'no language model is set, so avatars use their own minds',

@@ -25,6 +25,8 @@ html,body{margin:0;height:100%;overflow:hidden;background:#05070d;color:#e8ecf4;
 #menu:active,#drawer button:active{background:#f7931a;color:#000}
 #say{display:flex;gap:6px;margin:8px 0}
 #say input{flex:1;min-width:0;font:inherit;color:#e8ecf4;background:#1b2233e6;border:1px solid #3a4763;border-radius:6px;padding:8px 10px;-webkit-user-select:text;user-select:text}
+#caption{position:fixed;left:140px;right:12px;bottom:18px;text-align:right;font-size:12px;text-shadow:0 1px 3px #000;pointer-events:none}
+#caption[hidden]{display:none}
 #stick{position:fixed;left:22px;bottom:64px;width:104px;height:104px;border-radius:50%;border:2px solid #e8ecf455;background:#1b223355;pointer-events:none}
 #stick i{position:absolute;left:30px;top:30px;width:44px;height:44px;border-radius:50%;background:#e8ecf499}
 </style>
@@ -41,6 +43,7 @@ html,body{margin:0;height:100%;overflow:hidden;background:#05070d;color:#e8ecf4;
 <div id="help">stick or WASD to walk · drag to orbit · pinch or wheel to zoom · tap an avatar to read its mind</div>
 </div>
 <div id="stick" hidden><i></i></div>
+<div id="caption" hidden></div>
 <script type="module" src="/src/main.js"></script>
 </body>
 </html>
