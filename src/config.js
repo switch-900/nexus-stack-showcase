@@ -5,4 +5,5 @@ export const GAME = {
   title: 'Nexus Stack Showcase',
   bitmap: 840000, // the district shown when the page has no ?bitmap=
   crowd: 200, // simulated players when the page has no ?crowd=
+  parcelMetres: 100, // the side of a 1x1 parcel; a 3x3 parcel is 300 m across
 }

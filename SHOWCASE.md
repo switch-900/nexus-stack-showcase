@@ -17,9 +17,13 @@ A copy of the Nexus Stack whose game is an example of what the stack can do. Not
 | glTF loader, ord reads | **Assets**: 3D models from BRC-420 deploys, stood on the parcels nearest the middle | `gltf-draco`, and each model from `/content/<source id>` |
 | Multiplayer at size | **Crowd**: simulated players, in white | nothing: see below |
 
-The buttons change a setting where you stand, without reloading the page, and keep it in the address so any state can be shared as a link:
+**Scale.** A 1x1 parcel is 100 m by 100 m (`parcelMetres` in `src/config.js`), and the players are person-sized, so a district is kilometres across. **Speed** in the menu goes from a walk (8 m/s) to 200 m/s for crossing it.
 
-`?bitmap=840000` `?nick=alice` `?crowd=1000` `?balls=500` `?boxes=20000` `?assets=50` `?gpu=webgpu`
+**Collisions.** Walk into another player, a crowd member or a physics ball and both of you squash and hop, with a ring spreading from the spot; the HUD counts them. Balls are real Rapier collisions against the player's body. Players and the crowd are a distance check, so you still pass through them, and the BRC-420 models have no collision yet.
+
+The **Menu** drop-down changes a setting where you stand, without reloading the page, and keeps it in the address so any state can be shared as a link:
+
+`?bitmap=840000` `?nick=alice` `?crowd=1000` `?balls=500` `?boxes=20000` `?assets=50` `?speed=40` `?gpu=webgpu`
 
 ## The BRC-420 models
 

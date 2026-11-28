@@ -12,12 +12,14 @@
 //   crowd           SIMULATED players (white), to load the multiplayer and drawing
 //                   code without needing a thousand people. See src/sim/.
 //
-// The buttons change a setting where you stand: the page is never reloaded. The
+// Scale: a 1x1 parcel is 100 m by 100 m, and the players are person-sized.
+//
+// The menu changes a setting where you stand: the page is never reloaded. The
 // same settings can be given in the address, to start with them or share them:
 //   ?bitmap=840000  which district        ?nick=alice    the name other players see
 //   ?crowd=1000     simulated players     ?balls=500     physics balls
 //   ?boxes=20000    extra boxes to draw   ?gpu=webgpu    the WebGPU renderer
-//   ?assets=50      parcels given a BRC-420 model
+//   ?assets=50      parcels given a BRC-420 model   ?speed=40   metres a second
 
 import * as THREE from 'three'
 import { createEngine, createInput, loadDistrict, buildDistrict, joinRoom, loadRapier, loadGLTF, ownsBitmap, connectWallet, onAccount, myNames } from './stack/index.js'
@@ -70,6 +72,10 @@ async function useRenderer(kind) {
     game.dispose()
   }
   game = next
+  // a district is kilometres across at this scale
+  game.camera.near = 0.5
+  game.camera.far = 60000
+  game.camera.updateProjectionMatrix()
   input = createInput(game.renderer.domElement)
   game.add(loop)
   game.start()
@@ -81,6 +87,11 @@ async function useRenderer(kind) {
 // ---- controls -------------------------------------------------------------------
 
 const panel = document.getElementById('panel')
+const menu = document.getElementById('menu')
+menu.onclick = () => {
+  panel.hidden = !panel.hidden
+  menu.textContent = panel.hidden ? 'Menu ▾' : 'Menu ▴'
+}
 function button(label, onClick) {
   const b = document.createElement('button')
   b.textContent = label
@@ -96,10 +107,10 @@ function remember(key, value) {
   } catch {} // a sandboxed frame may refuse: the setting still applies
 }
 /** A button that steps a setting through its values, applying each one in place. */
-function cycle(name, key, first, values, apply) {
+function cycle(name, key, first, values, apply, unit = '') {
   let current = first
   let busy = false
-  const label = (v) => `${name}: ${v === 0 ? 'off' : v}`
+  const label = (v) => `${name}: ${v === 0 ? 'off' : v + unit}`
   const b = button(label(current), async () => {
     if (busy) return
     busy = true
@@ -122,13 +133,16 @@ const layout = await loadDistrict(bitmapNumber).catch((err) => {
   drawHud()
   throw err
 })
-const district = buildDistrict(layout)
-status.district = layout.standIn ? 'STAND-IN LAYOUT (no ord server)' : `${layout.slots.length} parcels`
+// 1x1 parcel = 100 m x 100 m, with a 1 m seam between parcels
+const district = buildDistrict(layout, { cell: GAME.parcelMetres, gap: 1 })
+status.district = (layout.standIn ? 'STAND-IN LAYOUT (no ord server)' : `${layout.slots.length} parcels`) + ` · 1x1 parcel = ${GAME.parcelMetres} m`
 drawHud()
 
 const sun = new THREE.DirectionalLight(0xffe2b8, 1.7)
 sun.position.set(0.6, 1.2, 0.4)
-game.scene.add(district.mesh, sun, new THREE.HemisphereLight(0xbfd4ff, 0x1a1208, 0.6))
+// the ground the parcels stand on, seen in the seams
+const ground = new THREE.Mesh(new THREE.PlaneGeometry(district.size.x, district.size.z).rotateX(-Math.PI / 2), new THREE.MeshStandardMaterial({ color: 0x0b0f18 }))
+game.scene.add(district.mesh, ground, sun, new THREE.HemisphereLight(0xbfd4ff, 0x1a1208, 0.6))
 
 const matrix = new THREE.Matrix4()
 /** One draw call for any number of copies of a shape. */
@@ -157,7 +171,9 @@ function setBoxes(n) {
   const side = Math.ceil(Math.sqrt(n))
   for (let i = 0; i < n; i++) {
     const h = 1 + ((i * 2654435761) % 7)
-    boxes.setMatrixAt(i, matrix.makeScale(0.8, h, 0.8).setPosition(((i % side) - side / 2) * 1.6, h / 2, district.size.z / 2 + 6 + Math.floor(i / side) * 1.6))
+    const x = ((i % side) - side / 2) * 1.6
+    const z = 60 + Math.floor(i / side) * 1.6 // a block that starts 60 m from where the player does
+    boxes.setMatrixAt(i, matrix.makeScale(0.8, h, 0.8).setPosition(x, district.heightAt(x, z) + h / 2, z))
   }
 }
 
@@ -201,9 +217,10 @@ async function setCrowd(n) {
   if (!n) return
   const sim = createSimMesh({ degree: 6 })
   const simRoom = await joinRoom('crowd', { nick, mesh: sim })
-  const bots = addBots(sim, simRoom.roomId, n, { area: Math.min(district.size.x, district.size.z) })
+  // packed round the start, a few metres apart: spread over the whole district, nobody would ever meet
+  const bots = addBots(sim, simRoom.roomId, n, { area: Math.max(60, Math.sqrt(n) * 4) })
   const net = sim.stats(simRoom.roomId)
-  crowd = { sim, room: simRoom, bots, mesh: instanced(shape, 0xffffff, n), last: 0, about: `crowd: ${n} simulated · about ${net.linksPerMember.toFixed(0)} links each · ${net.hopsMax} hops across` }
+  crowd = { sim, room: simRoom, bots, mesh: instanced(shape, 0xffffff, n), pop: new Float32Array(n), last: 0, about: `crowd: ${n} simulated · about ${net.linksPerMember.toFixed(0)} links each · ${net.hopsMax} hops across` }
   status.crowd = crowd.about
 }
 
@@ -213,6 +230,7 @@ let physics = null
 async function setBalls(n) {
   if (physics) {
     discard(physics.mesh)
+    physics.events.free()
     physics.world.free()
   }
   physics = null
@@ -228,17 +246,27 @@ async function setBalls(n) {
     return 0
   }
   const world = new RAPIER.World({ x: 0, y: -9.81, z: 0 })
-  world.createCollider(RAPIER.ColliderDesc.cuboid(district.size.x, 0.5, district.size.z).setTranslation(0, -0.5, 0))
+  // the balls land on the parcel beside the start, whose roof is their floor
+  const drop = { x: 20, z: 20 }
+  const floor = district.heightAt(drop.x, drop.z)
+  world.createCollider(RAPIER.ColliderDesc.cuboid(district.size.x, 0.5, district.size.z).setTranslation(0, floor - 0.5, 0))
   const bodies = []
   const side = Math.ceil(Math.cbrt(n))
   for (let i = 0; i < n; i++) {
     const body = world.createRigidBody(
-      RAPIER.RigidBodyDesc.dynamic().setTranslation(((i % side) - side / 2) * 1.2, 12 + Math.floor(i / (side * side)) * 1.2, ((Math.floor(i / side) % side) - side / 2) * 1.2),
+      RAPIER.RigidBodyDesc.dynamic().setTranslation(
+        drop.x + ((i % side) - side / 2) * 1.2,
+        floor + 12 + Math.floor(i / (side * side)) * 1.2,
+        drop.z + ((Math.floor(i / side) % side) - side / 2) * 1.2,
+      ),
     )
     world.createCollider(RAPIER.ColliderDesc.ball(0.45).setRestitution(0.5), body)
     bodies.push(body)
   }
-  physics = { world, bodies, n, mesh: instanced(new THREE.SphereGeometry(0.45, 12, 8), 0x7fd18b, n), ms: 0, steps: 0 }
+  // the player is a body too, moved by the game: balls bounce off it, and each touch is reported
+  const me = world.createRigidBody(RAPIER.RigidBodyDesc.kinematicPositionBased().setTranslation(player.position.x, player.position.y + 0.63, player.position.z))
+  const touch = world.createCollider(RAPIER.ColliderDesc.capsule(0.35, 0.28).setActiveEvents(RAPIER.ActiveEvents.COLLISION_EVENTS), me)
+  physics = { world, bodies, n, me, touch: touch.handle, events: new RAPIER.EventQueue(true), mesh: instanced(new THREE.SphereGeometry(0.45, 12, 8), 0x7fd18b, n), ms: 0, steps: 0 }
   status.physics = `physics: ${n} balls`
 }
 
@@ -313,6 +341,33 @@ async function setAssets(n) {
   report()
 }
 
+// ---- collisions: a pop and a ring where the player meets someone or something ------
+
+const REACH = 0.6 // two avatars this close have met, in metres
+const POP = 0.5 // seconds a pop lasts
+const ringShape = new THREE.RingGeometry(0.75, 1, 32).rotateX(-Math.PI / 2)
+const rings = Array.from({ length: 8 }, () => {
+  const mesh = new THREE.Mesh(ringShape, new THREE.MeshBasicMaterial({ color: 0xffd54a, transparent: true, opacity: 0, depthWrite: false }))
+  mesh.visible = false
+  game.scene.add(mesh)
+  return { mesh, age: 1 }
+})
+let bumps = 0
+let nextRing = 0
+let playerPop = 0
+/** The player has just met something at this place. */
+function bump(x, y, z) {
+  bumps++
+  if (playerPop > POP - 0.1) return // a pile of balls is one ring, not thirty
+  playerPop = POP
+  const ring = rings[nextRing++ % rings.length]
+  ring.age = 0
+  ring.mesh.position.set(x, y + 0.15, z)
+  ring.mesh.visible = true
+}
+/** How far through its squash and hop an avatar is, 0 to 1 and back, with `left` seconds to go. */
+const squash = (left) => Math.sin((Math.max(left, 0) / POP) * Math.PI)
+
 // ---- wallet, ownership, names ---------------------------------------------------
 
 async function showAccount(account) {
@@ -347,6 +402,8 @@ cycle('Physics', 'balls', count('balls', 0), [0, 200, 1000], setBalls)
 cycle('Boxes', 'boxes', count('boxes', 0), [0, 20000, 100000], setBoxes)
 cycle('Assets', 'assets', count('assets', 0), [0, 10, 50, 200], setAssets)
 cycle('Renderer', 'gpu', firstRenderer, ['webgl', 'webgpu'], useRenderer)
+let speed = count('speed', 8) || 8
+cycle('Speed', 'speed', speed, [8, 40, 200], (v) => void (speed = v), ' m/s')
 
 setBoxes(count('boxes', 0))
 await setCrowd(count('crowd', GAME.crowd))
@@ -356,7 +413,6 @@ drawHud()
 
 // ---- loop -----------------------------------------------------------------------
 
-const SPEED = 8
 let yaw = Math.PI / 4
 let frames = 0
 let since = performance.now()
@@ -366,22 +422,26 @@ let drawn = { calls: 0, triangles: 0 }
 function update(dt) {
   if (!ready) return
   const { x, y } = input.move
-  player.position.x += (x * Math.cos(yaw) - y * Math.sin(yaw)) * SPEED * dt
-  player.position.z -= (x * Math.sin(yaw) + y * Math.cos(yaw)) * SPEED * dt
+  player.position.x += (x * Math.cos(yaw) - y * Math.sin(yaw)) * speed * dt
+  player.position.z -= (x * Math.sin(yaw) + y * Math.cos(yaw)) * speed * dt
   player.position.y = district.heightAt(player.position.x, player.position.z)
   const state = { x: player.position.x, y: player.position.y, z: player.position.z }
   room?.setState(state)
   crowd?.room.setState(state)
   if (physics) {
     const t = performance.now()
-    physics.world.step()
+    physics.me.setNextKinematicTranslation({ x: state.x, y: state.y + 0.63, z: state.z })
+    physics.world.step(physics.events)
+    physics.events.drainCollisionEvents((a, b, started) => {
+      if (started && (a === physics.touch || b === physics.touch)) bump(state.x, state.y, state.z)
+    })
     physics.ms += performance.now() - t
     physics.steps++
   }
 }
 
 // once per drawn frame: camera and other players
-function frame() {
+function frame(alpha, dt) {
   if (!ready) return
   yaw -= input.look().dx * 0.005
   const p = player.position
@@ -393,7 +453,12 @@ function frame() {
       const state = peer.sample()
       if (!state) continue
       if (!others.has(peer.id)) others.set(peer.id, addAvatar(0xf7931a))
-      others.get(peer.id).position.set(state.x, state.y, state.z)
+      const mesh = others.get(peer.id)
+      const left = (mesh.userData.pop = (mesh.userData.pop || 0) - dt)
+      if (left <= 0 && Math.hypot(state.x - p.x, state.z - p.z) < REACH) (mesh.userData.pop = POP), bump(state.x, state.y, state.z)
+      const k = squash(mesh.userData.pop)
+      mesh.scale.set(1 + 0.45 * k, 1 - 0.35 * k, 1 + 0.45 * k)
+      mesh.position.set(state.x, state.y + 0.7 * k, state.z)
     }
     for (const [id, mesh] of others)
       if (!room.peers.has(id)) {
@@ -407,8 +472,16 @@ function frame() {
     let i = 0
     for (const peer of crowd.room.peers.values()) {
       const s = peer.sample()
-      // a bot not heard from yet is parked out of sight: the instance count stays fixed
-      crowd.mesh.setMatrixAt(i++, s ? matrix.makeTranslation(s.x, district.heightAt(s.x, s.z), s.z) : matrix.makeTranslation(0, -1000, 0))
+      if (!s) {
+        // a bot not heard from yet is parked out of sight: the instance count stays fixed
+        crowd.mesh.setMatrixAt(i++, matrix.makeTranslation(0, -1000, 0))
+        continue
+      }
+      const y = district.heightAt(s.x, s.z)
+      // walked into: it squashes and hops
+      if (crowd.pop[i] <= 0 && Math.abs(s.x - p.x) < REACH && Math.abs(s.z - p.z) < REACH && Math.hypot(s.x - p.x, s.z - p.z) < REACH) (crowd.pop[i] = POP), bump(s.x, y, s.z)
+      const k = crowd.pop[i] > 0 ? squash((crowd.pop[i] -= dt)) : 0
+      crowd.mesh.setMatrixAt(i++, matrix.makeScale(1 + 0.45 * k, 1 - 0.35 * k, 1 + 0.45 * k).setPosition(s.x, y + 0.7 * k, s.z))
     }
     crowd.mesh.instanceMatrix.needsUpdate = true
   }
@@ -418,6 +491,17 @@ function frame() {
       physics.mesh.setMatrixAt(i, matrix.makeTranslation(t.x, t.y, t.z))
     })
     physics.mesh.instanceMatrix.needsUpdate = true
+  }
+
+  // the player's own squash, and the rings spreading from each meeting
+  const k = squash((playerPop -= dt))
+  player.scale.set(1 + 0.3 * k, 1 - 0.25 * k, 1 + 0.3 * k)
+  for (const ring of rings) {
+    if (ring.age >= 1) continue
+    ring.age += dt / 0.6
+    ring.mesh.scale.setScalar(0.6 + ring.age * 3)
+    ring.mesh.material.opacity = Math.max(0, 1 - ring.age)
+    ring.mesh.visible = ring.age < 1
   }
 
   // the renderer's counts for this frame exist only once it has drawn, which is after this function
@@ -430,7 +514,7 @@ function frame() {
   const now = performance.now()
   if (now - since < 1000) return
   const secs = (now - since) / 1000
-  status.perf = ` · ${Math.round(frames / secs)} fps · ${drawn.calls} draw calls · ${drawn.triangles.toLocaleString()} triangles`
+  status.perf = ` · ${Math.round(frames / secs)} fps · ${drawn.calls} draw calls · ${drawn.triangles.toLocaleString()} triangles` + (bumps ? ` · ${bumps} collisions` : '')
   if (crowd) {
     const got = crowd.sim.counters.deliveries
     status.crowd = `${crowd.about} · ${Math.round((got - crowd.last) / secs).toLocaleString()} packets in /s`

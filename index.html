@@ -8,16 +8,18 @@
 html,body{margin:0;height:100%;overflow:hidden;background:#05070d;color:#e8ecf4;font:13px/1.4 ui-monospace,Menlo,Consolas,monospace;touch-action:none;-webkit-user-select:none;user-select:none}
 #app{position:fixed;inset:0}
 #top{position:fixed;left:12px;top:10px;right:12px;pointer-events:none}
-#hud{text-shadow:0 1px 2px #000;white-space:pre-wrap}
-#panel{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
-#panel button{pointer-events:auto;font:inherit;color:#e8ecf4;background:#1b2233cc;border:1px solid #3a4763;border-radius:6px;padding:7px 10px}
-#panel button:active{background:#f7931a;color:#000}
+#hud{text-shadow:0 1px 2px #000;white-space:pre-wrap;margin-right:96px}
+#menu,#panel button{pointer-events:auto;font:inherit;color:#e8ecf4;background:#1b2233e6;border:1px solid #3a4763;border-radius:6px;padding:9px 12px;text-align:left}
+#menu{position:absolute;right:0;top:0}
+#panel{position:absolute;right:0;top:42px;display:flex;flex-direction:column;gap:4px;min-width:170px}
+#panel[hidden]{display:none}
+#menu:active,#panel button:active{background:#f7931a;color:#000}
 #hint{position:fixed;left:0;right:0;bottom:14px;text-align:center;opacity:.6;pointer-events:none}
 </style>
 </head>
 <body>
 <div id="app"></div>
-<div id="top"><div id="hud"></div><div id="panel"></div></div>
+<div id="top"><div id="hud"></div><button id="menu">Menu ▾</button><div id="panel" hidden></div></div>
 <div id="hint">WASD or left thumb to move · drag to look</div>
 <script type="module" src="/src/main.js"></script>
 </body>
