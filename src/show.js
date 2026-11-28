@@ -96,15 +96,15 @@ const ACTS = [
     leave: (w) => ((w.S.balls = w.ballsBefore), w.set.balls(w.ballsBefore)),
   },
   {
-    name: 'The models',
-    note: 'BRC-420 3D models, read from chain and stood on their parcels',
+    name: 'The parcels',
+    note: 'BRC-420 models, images, videos and sound, one on every parcel',
     seconds: 16,
     cam: { pitch: 0.3, far: 70 },
     spin: 0.25,
     sky: { time: 0.78, storm: 0, rain: 0, snow: 0 },
     scale: 'night',
     tick(w, t) {
-      // fly from one model to the next
+      // fly from one parcel item to the next
       const stood = w.models()
       if (!stood.length) return
       const at = stood[Math.floor(t / 4) % stood.length].position

@@ -24,6 +24,8 @@
 import * as THREE from 'three'
 import { createEngine, ord, loadDistrict, buildDistrict, joinRoom, loadRapier, loadGLTF, ownsBitmap, connectWallet, onAccount, myNames, libs } from './stack/index.js'
 import { BRC420_SOURCES, discoverModels, fitToParcel } from './brc420.js'
+import { ITEMS } from './items.js'
+import { mixItems, createParcelItems, createParcelSound } from './parcels.js'
 import { createSimMesh } from './sim/mesh.js'
 import { addBots } from './sim/bots.js'
 import { createSolid } from './solid.js'
@@ -62,7 +64,7 @@ const S = {
   crowd: Math.floor(num('crowd', 0)),
   balls: Math.floor(num('balls', 0)),
   boxes: Math.floor(num('boxes', 0)),
-  assets: Math.floor(num('assets', GAME.models)),
+  assets: Math.floor(num('assets', GAME.items)),
   speed: num('speed', 8) || 8,
   weather: ['clear', 'rain', 'storm', 'snow'].includes(params.get('weather')) ? params.get('weather') : 'clear',
   hour: Math.min(24, num('hour', 10)),
@@ -222,7 +224,7 @@ loadRapier()
     solid = createSolid(RAPIER, district)
     me.body = solid.character(me.x, me.z, 'me')
     for (const agent of society?.agents || []) agent.body = solid.character(agent.x, agent.z, agent.id)
-    for (const holder of models.placed) holder.userData.unblock = block(holder)
+    for (const thing of items.things()) thing.unblock = block(thing.holder)
     status.physics = 'physics: solid (Rapier)'
     if (S.balls) setBalls(S.balls)
   })
@@ -513,87 +515,142 @@ function setBoxes(n) {
   }
 }
 
-// ---- BRC-420 3D models on the parcels ------------------------------------------------
-// Every BRC-420 source is looked up on chain in the background. Each 3D model found is
-// stood on the next parcel out from the middle, up to the number asked for. A source
-// that turns out to be an avatar becomes an avatar type instead. See src/brc420.js.
+// ---- an item on every parcel ---------------------------------------------------------
+// src/items.js lists BRC-420 sources whose type is known: 3D models, images, videos and
+// sound. Every parcel has one of them (src/parcels.js says which), and the ones nearest
+// you are loaded: a model stands on its parcel, an image or a video is a screen, sound
+// is a speaker. Walk on, and the ones left behind are let go. The sources whose type is
+// not known are still looked up in the background, for the avatars among them.
 
-const models = { known: [], placed: [], next: 0, busy: false, started: false, tally: null, bytes: 0, failed: 0, tooBig: 0 }
-const byDistance = layout.slots
-  .map((slot, i) => ({ i, span: slot.size * district.cell, far: district.slotTop(i, spot).setY(0).length() }))
-  .sort((a, b) => a.far - b.far)
-/** Make a placed model solid: a box round it that avatars walk round. */
+const musicId = /^[0-9a-f]{64}i\d+$/.test(params.get('music') || '') ? params.get('music') : GAME.music
+// one <video> for every parcel with sound in turn: it plays the one you are standing on
+const media = Object.assign(document.createElement('video'), { playsInline: true, crossOrigin: 'anonymous', preload: 'auto' })
+media.setAttribute('playsinline', '')
+const picture = new THREE.VideoTexture(media)
+picture.colorSpace = THREE.SRGBColorSpace
+const textures = new THREE.TextureLoader()
+
+/** Make a thing on a parcel solid: a box round it that avatars walk round. */
 function block(holder) {
   const box = new THREE.Box3().setFromObject(holder)
   return solid.obstacle((box.min.x + box.max.x) / 2, box.min.y, (box.min.z + box.max.z) / 2, (box.max.x - box.min.x) / 2, (box.max.y - box.min.y) / 2, (box.max.z - box.min.z) / 2)
 }
-function showModels() {
-  const t = models.tally
-  status.assets =
-    `3D models: ${models.placed.length} on parcels, ${(models.bytes / 1e6).toFixed(1)} MB` +
-    (t ? ` · ${t.models} found (${t.checked}/${t.total} sources checked` + (t.unread ? `, ${t.unread} unread` : '') + ')' : '') +
-    (models.failed ? ` · ${models.failed} would not load` : '') +
-    (models.tooBig ? ` · ${models.tooBig} too big` : '')
+/** A sign: a mark, a name and a line under it, drawn as text and nothing else. */
+function sign(mark, name, under, color) {
+  const canvas = Object.assign(document.createElement('canvas'), { width: 512, height: 288 })
+  const pen = canvas.getContext('2d')
+  pen.fillStyle = color
+  pen.fillRect(0, 0, 512, 288)
+  pen.fillStyle = '#fff'
+  pen.textAlign = 'center'
+  pen.font = '120px sans-serif'
+  pen.fillText(mark, 256, 140)
+  pen.font = 'bold 30px sans-serif'
+  pen.fillText(name.length > 30 ? name.slice(0, 29) + '…' : name, 256, 205, 480)
+  pen.font = '22px sans-serif'
+  pen.fillText(under, 256, 250, 480)
+  const texture = new THREE.CanvasTexture(canvas)
+  texture.colorSpace = THREE.SRGBColorSpace
+  return texture
 }
-/** Load and stand models, one at a time, until there are as many as asked for. */
-async function placeModels() {
-  if (models.busy) return
-  models.busy = true
-  const box = new THREE.Box3()
-  while (models.placed.length < Math.min(S.assets, byDistance.length) && models.next < models.known.length) {
-    const from = models.next++
-    const found = models.known[from]
-    try {
-      const bytes = found.bytes ?? (await ord.inscription(found.model)).content_length
-      if (bytes > 8_000_000) {
-        models.tooBig++
-        continue
-      }
-      const gltf = await loadGLTF('/content/' + found.model)
-      await avatars.dressModel(gltf, found.textures)
-      if (models.placed.length >= S.assets) break // turned down while this one was loading
-      const { i, span } = byDistance[models.placed.length]
-      box.setFromObject(gltf.scene)
-      // a third of the parcel wide, so there is room to walk round it
-      const fit = fitToParcel(box.min, box.max, span * 0.3, span * 0.6)
-      const inner = new THREE.Group().add(gltf.scene)
-      inner.scale.setScalar(fit.scale)
-      inner.position.set(fit.x, fit.y, fit.z)
-      const holder = new THREE.Group().add(inner)
-      holder.position.copy(district.slotTop(i, spot)).y += 0.01 // clear of the roof it stands on
-      root.add(holder)
-      holder.userData.from = from
-      holder.userData.place = { id: `model-${i}`, name: `the ${(found.name || 'model').slice(0, 30)} on parcel ${layout.slots[i].parcelNumber}`, x: holder.position.x + span * 0.2, z: holder.position.z }
-      places.push(holder.userData.place) // somewhere for avatars to discover, beside the model
-      if (solid) holder.userData.unblock = block(holder)
-      models.placed.push(holder)
-      models.bytes += bytes
-    } catch (err) {
-      models.failed++
-      avatars.problems.set('model ' + found.model.slice(0, 8) + '…', err.message)
-    }
-    showModels()
-  }
-  models.busy = false
+/** A screen standing on a parcel: `wide` metres across, its foot a metre off the roof. */
+function screen(texture, wide, tall) {
+  // the same face on both sides, so it reads the right way round from wherever you come
+  const face = new THREE.Mesh(new THREE.PlaneGeometry(wide, tall), new THREE.MeshBasicMaterial({ map: texture, transparent: true }))
+  face.position.set(0, 1 + tall / 2, 0.16)
+  const behind = new THREE.Mesh(face.geometry, face.material)
+  behind.position.set(0, 1 + tall / 2, -0.16)
+  behind.rotation.y = Math.PI
+  const back = new THREE.Mesh(new THREE.BoxGeometry(wide + 0.6, tall + 0.6, 0.3), new THREE.MeshStandardMaterial({ color: 0x10141c, roughness: 0.6 }))
+  back.position.y = 1 + tall / 2
+  const leg = new THREE.Mesh(new THREE.BoxGeometry(0.5, 1, 0.3), back.material)
+  leg.position.y = 0.5
+  return { face, group: new THREE.Group().add(back, leg, face, behind) }
 }
-function setAssets(n) {
-  // fewer: the furthest out are taken away, and can come back
-  for (const holder of models.placed.splice(n)) {
+const DRAW = {
+  async model(item, span) {
+    const gltf = await loadGLTF('/content/' + item.id)
+    const box = new THREE.Box3().setFromObject(gltf.scene)
+    // a third of the parcel wide, so there is room to walk round it
+    const fit = fitToParcel(box.min, box.max, span * 0.3, span * 0.6)
+    gltf.scene.scale.setScalar(fit.scale)
+    gltf.scene.position.set(fit.x, fit.y, fit.z)
+    return { group: new THREE.Group().add(gltf.scene) }
+  },
+  async image(item, span) {
+    const texture = await textures.loadAsync('/content/' + item.id)
+    texture.colorSpace = THREE.SRGBColorSpace
+    const { width = 1, height = 1 } = texture.image || {}
+    const shape = Math.max(0.3, Math.min(3, (width || 1) / (height || 1))) // an SVG may not say its size
+    const tall = Math.min(span * 0.22, (span * 0.3) / shape)
+    return screen(texture, tall * shape, tall)
+  },
+  async video(item, span) {
+    return screen(sign('▶', item.name, 'video · stand on this parcel to play it', '#3a1d5c'), span * 0.3, span * 0.3 * (9 / 16))
+  },
+  async audio(item, span) {
+    return screen(sign('♪', item.name, 'sound · stand on this parcel to hear it', '#12463f'), span * 0.2, span * 0.2 * (9 / 16))
+  },
+}
+/** Put an item on its parcel. What comes back knows how to take itself away again. */
+async function drawItem(item, i) {
+  const span = layout.slots[i].size * district.cell
+  const made = await DRAW[item.kind](item, span)
+  const holder = new THREE.Group().add(made.group)
+  holder.position.copy(district.slotTop(i, new THREE.Vector3())).y += 0.01 // clear of the roof it stands on
+  // a screen is turned to the middle of the district, square to its parcel so the box round it is thin
+  if (made.face) holder.rotation.y = Math.round(Math.atan2(-holder.position.x, -holder.position.z) / (Math.PI / 2)) * (Math.PI / 2)
+  root.add(holder)
+  const place = { id: `item-${i}`, name: `the ${item.name.slice(0, 30)} on parcel ${layout.slots[i].parcelNumber}`, x: holder.position.x + span * 0.2, z: holder.position.z }
+  places.push(place) // somewhere for avatars to discover, beside it
+  const thing = { item, parcel: i, holder, position: holder.position, face: made.face, sign: made.face?.material.map, unblock: null }
+  if (solid) thing.unblock = block(holder)
+  thing.remove = () => {
     root.remove(holder)
-    holder.userData.unblock?.()
-    places.splice(places.indexOf(holder.userData.place), 1)
-    models.next = Math.min(models.next, holder.userData.from)
+    thing.unblock?.()
+    places.splice(places.indexOf(place), 1)
+    holder.traverse((part) => {
+      part.geometry?.dispose()
+      for (const material of [part.material].flat().filter(Boolean)) {
+        for (const value of Object.values(material)) if (value?.isTexture && value !== picture) value.dispose()
+        material.dispose()
+      }
+    })
+    thing.sign?.dispose()
   }
-  if (n && !models.started) {
-    models.started = true
+  return thing
+}
+const items = createParcelItems({
+  spots: layout.slots.map((_, i) => district.slotTop(i, new THREE.Vector3())),
+  mixed: mixItems(ITEMS, [musicId]),
+  start: district.slotAt(me.x, me.z),
+  load: drawItem,
+})
+const lookups = { started: false, tally: null }
+function showItems() {
+  const t = lookups.tally
+  const here = items.itemOf(district.slotAt(me.x, me.z))
+  status.assets =
+    `parcel items: ${items.loaded} loaded round ${show?.running ? 'the show' : 'you'}, ${(items.bytes / 1e6).toFixed(1)} MB` +
+    (items.loading ? ` · ${items.loading} loading` : '') +
+    (items.failed ? ` · ${items.failed} would not load` : '') +
+    (here ? ` · you are on parcel ${layout.slots[district.slotAt(me.x, me.z)].parcelNumber}: ${here.kind} "${here.name}"` : '') +
+    (t ? ` · other sources: ${t.checked}/${t.total} checked, ${t.avatars} avatars` + (t.unread ? `, ${t.unread} unread` : '') : '')
+}
+/** Keep the nearest parcels' items loaded: round you, or round what the show is looking at. */
+function nearItems() {
+  items.near(view.x, view.z, S.assets)
+  showItems()
+}
+function setAssets() {
+  if (S.assets && !lookups.started) {
+    lookups.started = true
     discoverModels(BRC420_SOURCES, {
-      onModel: (found) => (models.known.push(found), placeModels()),
       onAvatar: (found) => addType({ key: 1000 + found.index, name: found.name || 'Avatar', source: found.source, model: found.model, textures: found.textures }),
-      onProgress: (tally) => (models.tally = tally),
+      onProgress: (tally) => (lookups.tally = tally),
     })
   }
-  showModels()
-  placeModels()
+  nearItems()
 }
 
 // ---- wallet, ownership, names ---------------------------------------------------
@@ -636,7 +693,7 @@ const show = createShow({
   span: Math.max(district.size.x, district.size.z),
   S,
   society: () => society,
-  models: () => models.placed,
+  models: () => items.things(),
   set: { population: setPopulation, crowd: setCrowd, balls: setBalls },
   libs: { gsap: libs.gsap, tone: libs.tone, tooloud: libs.tooloud },
   caption: (text) => (($('caption').textContent = text), ($('caption').hidden = !text)),
@@ -682,16 +739,30 @@ function drawActs() {
 drawActs()
 // ---- music: an inscription, played as the soundtrack --------------------------------------------
 
-const musicId = /^[0-9a-f]{64}i\d+$/.test(params.get('music') || '') ? params.get('music') : GAME.music
 const music = createMusic({ id: musicId, loadSynth: libs.tinySynth })
-function setMusic() {
-  if (S.sound === 'on') music.play()
-  else music.pause()
+// the music plays everywhere, except on a parcel whose item has sound: there the music
+// waits and the parcel is heard, and a video's screen shows its picture
+const sound = createParcelSound({
+  music,
+  media,
+  allowed: () => S.sound === 'on',
+  onSwitch: () => showPicture(),
+})
+/** A video's screen shows its picture while it plays, once there is a picture; otherwise its sign. */
+function showPicture() {
+  for (const thing of items.things()) {
+    if (thing.item.kind !== 'video') continue
+    const map = thing.item === sound.on && sound.playing && media.videoWidth ? picture : thing.sign
+    if (thing.face.material.map === map) continue
+    thing.face.material.map = map
+    thing.face.material.needsUpdate = true
+  }
 }
+const setMusic = () => sound.refresh()
 // sound is only allowed after a press, so the first press anywhere starts it
 addEventListener('pointerdown', () => {
   show.unmute()
-  if (S.sound === 'on') music.play()
+  sound.refresh()
 })
 setWeather()
 
@@ -725,18 +796,18 @@ const controls = await createControls($('panel'), libs.lilGui, remember)
   world.choice('Bots', S, 'crowd', [0, 200, 1000, 2000, 5000], setCrowd)
   world.choice('Physics balls', S, 'balls', [0, 200, 1000], setBalls)
   world.choice('Boxes', S, 'boxes', [0, 20000, 100000], setBoxes)
-  world.choice('3D models', S, 'assets', [0, 24, 100, 400, 2000], setAssets)
+  world.choice('Parcel items near you', S, 'assets', [0, 12, 24, 60, 150], setAssets)
   world.choice('Renderer', S, 'gpu', ['webgl', 'webgpu'], useRenderer)
   world.choice('Your speed m/s', S, 'speed', [8, 40, 200])
   world.choice('Weather', S, 'weather', Object.keys(SKIES), setWeather)
-  world.choice('Music', S, 'sound', ['on', 'off'], setMusic)
+  world.choice('Sound', S, 'sound', ['on', 'off'], setMusic)
   world.range('Hour of the day', S, 'hour', 0, 24, 0.5, setWeather)
   controls.folder('Wallet', false).action('Connect wallet', wallet)
 }
 
 setBoxes(S.boxes)
 setCrowd(S.crowd)
-setAssets(S.assets)
+setAssets()
 setPopulation(S.avatars)
 if (params.get('show') !== '0') playShow() // the show plays by itself; ?show=0, or stopping it, keeps it off
 
@@ -778,7 +849,7 @@ function frame(alpha, dt) {
   const began = performance.now()
   // the camera swings round you, or during the show round whatever the show is on:
   // left-right, up-down, and in and out
-  show.soundtrack = music.playing
+  show.soundtrack = music.playing || sound.playing
   show.update(dt)
   view = show.running ? showCam : me
   const turn = input.orbit()
@@ -858,6 +929,11 @@ function frame(alpha, dt) {
   if (now - panelAt > 500) {
     panelAt = now
     drawInspector()
+    // the items round where the camera is; and the sound of the parcel you yourself stand on
+    nearItems()
+    const under = show.running ? undefined : items.on(district.slotAt(me.x, me.z))
+    sound.stand(under?.item)
+    showPicture()
     lines($('feed'), feed)
     if (show.running && !$('drawer').hidden) drawActs()
   }
@@ -875,7 +951,7 @@ function frame(alpha, dt) {
       status.netNote && `${status.netNote} running on the simulated mesh`,
       found.unread && `${found.unread} avatar candidates could not be read from chain`,
       avatars.rig && `Alex has ${avatars.rig}`,
-      music.note,
+      sound.note || music.note,
       show.running && 'show: ' + Object.entries(show.using).map(([name, ok]) => `${name} ${ok ? 'loaded' : 'could not be read from chain'}`).join(' · '),
       // anything that would not load, with the loader's own reason, so a screenshot says what went wrong
       ...[...avatars.problems].slice(0, 3).map(([what, reason]) => `could not load ${what}: ${reason}`.slice(0, 150)),
@@ -896,8 +972,16 @@ function frame(alpha, dt) {
   drawHud()
 }
 
-// a handle for the browser console: NEXUS_LAB.society.agents, NEXUS_LAB.select(agent)
+// a handle for the browser console: NEXUS_LAB.society.agents, NEXUS_LAB.select(agent),
+// NEXUS_LAB.items.itemOf(parcel index), NEXUS_LAB.go(x, z) to stand somewhere at once
 globalThis.NEXUS_LAB = {
+  items,
+  district,
+  go(x, z) {
+    me.x = x
+    me.z = z
+    me.body?.place(x, z)
+  },
   get society() {
     return society
   },

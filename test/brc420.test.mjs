@@ -5,7 +5,7 @@ import assert from 'node:assert/strict'
 import { BRC420_SOURCES, discoverModels, fitToParcel } from '../src/brc420.js'
 
 test('the list holds source inscription ids, each once', () => {
-  assert.ok(BRC420_SOURCES.length > 1500)
+  assert.ok(BRC420_SOURCES.length > 800) // the rest have a known type and are in src/items.js
   for (const id of BRC420_SOURCES) assert.match(id, /^[0-9a-f]{64}i\d+$/)
   assert.equal(new Set(BRC420_SOURCES).size, BRC420_SOURCES.length)
 })

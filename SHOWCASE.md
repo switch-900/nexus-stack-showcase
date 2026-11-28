@@ -14,7 +14,7 @@ A Bitmap district at real scale (a 1x1 parcel is 100 m by 100 m, `parcelMetres` 
 | Bitmap SDK | The district's layout; whether your wallet owns it | `bitmap-sdk` |
 | Lumamesh | Every avatar joins the room itself, with its own identity. Positions and conversations travel over it. Real people at the same link stand in the same room | `lumamesh` |
 | Rapier | The solid world: avatars and models block you and each other, balls bounce off everything | Rapier, through `loadRapier()` |
-| glTF loader | The Alex avatar model; BRC-420 models stood on parcels | `gltf-draco`, `/content/<id>` |
+| glTF loader | The Alex avatar model; the 3D models among the parcel items | `gltf-draco`, `/content/<id>` |
 | lil-gui | The controls, in the panel under **Menu** | `lil-gui` |
 | GSAP, Tone.js, tooloud | **The show**: camera moves, music, wind | `gsap`, `tone`, `tooloud` |
 | Wallet, 0NS | **Connect wallet**, then your address and `.0ns` names | `nexus-wallet`, `0ns` |
@@ -37,7 +37,7 @@ The show plays by itself when the page opens: eight acts, about two minutes, the
 | The society | The camera goes to whichever avatar spoke last and stays with them |
 | The crowd | 2,000 more avatars |
 | Physics | A thousand balls into the solid world |
-| The models | A flight from one BRC-420 model to the next |
+| The parcels | A flight from one parcel item to the next: models, images, videos, sound |
 
 The show (`src/show.js`) does nothing a person could not do from the menu: each act calls the same settings. Stopping it puts the weather, the parcel colours, the bots and the balls back as they were. It brings in three more libraries from chain, each on its own and each allowed to fail:
 
@@ -51,7 +51,7 @@ The sky and weather (`src/weather.js`) are there all the time: **Weather** and *
 
 ## Music
 
-The soundtrack is an inscription: `music` in `src/config.js`, or `?music=<inscription id>` in the address. The chain says what it is. A sound file is played by the browser, looping; a MIDI file is played by the stack's WebAudio-TinySynth; anything else cannot be played, and the Figures in the menu say why. It starts at your first tap, because a browser only allows sound after one, and **Music** in the menu turns it off. While it plays, the show leaves the tune to it and adds only rain and thunder.
+The soundtrack is an inscription: `music` in `src/config.js`, or `?music=<inscription id>` in the address. The chain says what it is. A sound file is played by the browser, looping; a MIDI file is played by the stack's WebAudio-TinySynth; anything else cannot be played, and the Figures in the menu say why. It starts at your first tap, because a browser only allows sound after one, and **Sound** in the menu (`?sound=off`) turns all sound off. Stand on a parcel whose item is sound or a video and the music waits while the parcel plays; step off and the music carries on from where it stopped. While it plays, the show leaves the tune to it and adds only rain and thunder.
 
 ## The avatars
 
@@ -90,13 +90,26 @@ The society has a room of its own, named with a code kept in the address (`?lab=
 - **Flooding.** The three limits above bound what a society sends. Your own typing is limited to a line every 1.5 seconds.
 - **Not confidential.** As the stack uses it, Lumamesh gives rooms, not private lines between two members of one. A "private" conversation here is addressed to its members and ignored by everyone else, but it travels as a room broadcast.
 
-## The BRC-420 3D models
+## An item on every parcel
 
 A BRC-420 deploy names a source inscription, which is the asset itself; a mint is only a token pointing at it. The showcase works with sources and never draws a deploy or a mint.
 
-`src/brc420.js` lists every source in the BitmapIndexer's `brc420/deploys.json` (1,604 of them, most-minted first). The page reads them from chain in the background, a few at a time. A source that is a GLB file is a model. A source that is a `<metaverse>` document names a GLB and a texture for each of its materials; if it says it is an avatar it becomes an avatar type, otherwise it is a model. Anything else is left alone. Each model found is stood on the next parcel out from the middle, scaled to a third of the parcel so there is room to walk round it, and is solid. **3D models** in the menu sets how many: 24 to start with, up to 2,000. Models over 8 MB are skipped.
+`src/items.js` lists 634 sources whose type is known: 272 3D models, 335 images, 22 videos and 5 sound files. Every parcel has one. The parcel you start on has the first, the next parcel out has the second, and so on, going round the list again when it ends; the kinds are spread evenly, so sound comes up about every 25 parcels (`src/parcels.js`). The music itself is left out of the round.
 
-The list is what makes the build about 79 KB after brotli rather than 30 KB: each id is 32 bytes that cannot be compressed.
+| Item | On its parcel |
+|---|---|
+| 3D model | Stands on the parcel, scaled to a third of it, and is solid |
+| Image | A screen showing it, the same on both sides |
+| Video | A screen with its name. Stand on the parcel and it plays, with its sound |
+| Sound | A smaller sign with its name. Stand on the parcel and it plays |
+
+Only the items nearest you are loaded, two at a time, and the ones you leave behind are let go, so memory stays level however far you walk. **Parcel items near you** in the menu sets how many (`?assets=24`; 0 for none). During the show they load round whatever the show is looking at. The Figures say what is on the parcel you are standing on.
+
+One `<video>` element plays every parcel in turn. A phone that allows a page sound after a tap allows it to the element that was tapped for, so one element is surer than one per parcel; if a browser still refuses, the Figures say the parcel starts at your next tap, and it does.
+
+`src/brc420.js` keeps the other 828 sources from the BitmapIndexer's `brc420/deploys.json`, whose type is not known. They are read from chain in the background, a few at a time, for the avatars among them: a `<metaverse>` document that says it is an avatar becomes an avatar type. Nothing else from that list is drawn.
+
+The two lists are what make the build about 91 KB after brotli rather than 30 KB: each id is 32 bytes that cannot be compressed.
 
 ## Thousands of Alexes
 
