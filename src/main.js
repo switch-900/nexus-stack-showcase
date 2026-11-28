@@ -465,7 +465,7 @@ async function setCrowd(n) {
   const simRoom = await joinRoom('crowd', { nick, mesh: sim })
   const bots = addBots(sim, simRoom.roomId, n, { area: Math.max(60, Math.sqrt(n) * 4) })
   const net = sim.stats(simRoom.roomId)
-  crowd = { sim, room: simRoom, bots, n, mesh: instanced(new THREE.CapsuleGeometry(0.28, 0.7, 4, 12).translate(0, 0.63, 0), 0xb9c0cc, n), pop: new Float32Array(n), was: new Float32Array(n * 3), last: 0, look: null }
+  crowd = { sim, room: simRoom, bots, n, mesh: instanced(new THREE.CapsuleGeometry(0.28, 0.7, 4, 12).translate(0, 0.63, 0), 0xb9c0cc, n), pop: new Float32Array(n), was: new Float32Array(n * 3), gone: new Float32Array(n), last: 0, look: null }
   crowd.about = `bots: ${n} simulated · ${net.linksPerMember.toFixed(0)} links each, ${net.hopsMax} hops`
   status.crowd = crowd.about
   crowdLook()
@@ -802,12 +802,14 @@ function frame(alpha, dt) {
       const ground = district.heightAt(s.x, s.z)
       // it faces the way it last moved
       const o = i * 3
-      if (Math.abs(s.x - crowd.was[o]) + Math.abs(s.z - crowd.was[o + 1]) > 0.05) (crowd.was[o + 2] = Math.atan2(s.x - crowd.was[o], s.z - crowd.was[o + 1])), (crowd.was[o] = s.x), (crowd.was[o + 1] = s.z)
+      const stepped = Math.hypot(s.x - crowd.was[o], s.z - crowd.was[o + 1])
+      if (stepped > 0.05) (crowd.was[o + 2] = Math.atan2(s.x - crowd.was[o], s.z - crowd.was[o + 1])), (crowd.was[o] = s.x), (crowd.was[o + 1] = s.z), (crowd.gone[i] += stepped)
       // walked into: it squashes and hops
       if (crowd.pop[i] <= 0 && Math.abs(s.x - me.x) < 0.6 && Math.abs(s.z - me.z) < 0.6) (crowd.pop[i] = 0.5), bump(s.x, s.z, me.avatar)
       const k = crowd.pop[i] > 0 ? Math.sin((Math.max((crowd.pop[i] -= dt), 0) / 0.5) * Math.PI) : 0
       // an Alex, once the model has arrived; a capsule only until then
-      if (crowd.look?.put(i, s.x, ground + 0.7 * k, s.z, crowd.was[o + 2])) crowd.mesh.setMatrixAt(i++, matrix.makeTranslation(0, -1000, 0))
+      // how far through its stride it is comes from how far it has walked: a stride is 1.8 m
+      if (crowd.look?.put(i, s.x, ground + 0.7 * k, s.z, crowd.was[o + 2], (crowd.gone[i] / 1.8 + i * 0.137) % 1)) crowd.mesh.setMatrixAt(i++, matrix.makeTranslation(0, -1000, 0))
       else crowd.mesh.setMatrixAt(i++, matrix.makeScale(1 + 0.45 * k, 1 - 0.35 * k, 1 + 0.45 * k).setPosition(s.x, ground + 0.7 * k, s.z))
     }
     crowd.look?.end()
@@ -856,6 +858,7 @@ function frame(alpha, dt) {
     status.note = [
       status.netNote && `${status.netNote} running on the simulated mesh`,
       found.unread && `${found.unread} avatar candidates could not be read from chain`,
+      avatars.rig && `Alex has ${avatars.rig}`,
       show.running && 'show: ' + Object.entries(show.using).map(([name, ok]) => `${name} ${ok ? 'loaded' : 'could not be read from chain'}`).join(' · '),
       // anything that would not load, with the loader's own reason, so a screenshot says what went wrong
       ...[...avatars.problems].slice(0, 3).map(([what, reason]) => `could not load ${what}: ${reason}`.slice(0, 150)),

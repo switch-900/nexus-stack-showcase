@@ -21,6 +21,7 @@
 
 import * as THREE from 'three'
 import { ALEX_MODEL, ALEX_SKIN } from './registry.js'
+import { readRig, createMotion } from './motion.js'
 
 const ID = /[0-9a-f]{64}i\d+/
 const TALL = 1.75 // metres
@@ -165,7 +166,9 @@ export function createAvatars({ scene, loadGLTF, heightAt }) {
             const box = new THREE.Box3().setFromObject(gltf.scene)
             const scale = TALL / (box.max.y - box.min.y || 1)
             stats.models++
-            return { scene: gltf.scene, clips: gltf.animations || [], scale, lift: -box.min.y * scale, materials: materialsOf(gltf) }
+            const rig = readRig(gltf.scene, gltf.animations || [])
+            if (id === ALEX_MODEL) avatars.rig = rig.describe // how Alex moves, for the page to show
+            return { scene: gltf.scene, rig, scale, lift: -box.min.y * scale, materials: materialsOf(gltf) }
           })
           .catch((err) => (problems.set('model ' + id.slice(0, 8) + '…', err.message), null)),
       )
@@ -215,6 +218,7 @@ export function createAvatars({ scene, loadGLTF, heightAt }) {
     types,
     problems,
     stats,
+    rig: '', // how the Alex model can be moved, once it has been read
     /** Read the Alex model now, so the first avatars do not wait. Resolves either way. */
     loadBase: () => model(ALEX_MODEL),
 
@@ -233,60 +237,102 @@ export function createAvatars({ scene, loadGLTF, heightAt }) {
 
     /**
      * Thousands of Alexes: every part of the model drawn once for all of them, in the
-     * skins of the given types. They stand in the model's rest pose, with no skeleton
-     * each, which is what lets there be thousands. Null if the model cannot be read.
+     * skins of the given types. None has a skeleton of its own, which is what lets
+     * there be thousands. They still walk: one copy of the model is stood at eight
+     * moments of its stride, each moment is kept as plain geometry, and every member
+     * of the crowd is drawn at whichever moment its own stride has reached.
+     * Null if the model cannot be read.
      *
      *   const crowd = await avatars.crowd(1000, [0, 3, 7])
-     *   crowd.begin(); crowd.put(i, x, y, z, heading); ...; crowd.end()
+     *   crowd.begin(); crowd.put(i, x, y, z, heading, stride); ...; crowd.end()
      */
     async crowd(capacity, keys) {
       const base = await model(ALEX_MODEL)
       if (!base) return null
-      base.scene.updateMatrixWorld(true)
       const fit = new THREE.Matrix4().makeScale(base.scale, base.scale, base.scale).setPosition(0, base.lift, 0)
-      const parts = []
-      base.scene.traverse((node) => node.isMesh && parts.push({ geometry: node.geometry, material: node.material, matrix: fit.clone().multiply(node.matrixWorld) }))
+      const actor = copyRigged(base.scene)
+      const motion = createMotion(THREE, actor, base.rig)
+      const moments = motion.hasCycle ? 8 : 1
+      const v = new THREE.Vector3()
+      // the model at each moment of the stride: its parts, where they are, and for a skinned part its shape
+      const frames = Array.from({ length: moments }, (_, k) => {
+        motion.pose(k / moments)
+        actor.updateMatrixWorld(true)
+        const parts = []
+        actor.traverse((node) => {
+          if (!node.isMesh) return
+          let geometry = node.geometry
+          if (node.isSkinnedMesh && typeof node.applyBoneTransform === 'function') {
+            node.skeleton.update()
+            geometry = node.geometry.clone()
+            const at = geometry.attributes.position
+            for (let i = 0; i < at.count; i++) {
+              node.applyBoneTransform(i, v.fromBufferAttribute(at, i))
+              at.setXYZ(i, v.x, v.y, v.z)
+            }
+            geometry.deleteAttribute('skinIndex')
+            geometry.deleteAttribute('skinWeight')
+            geometry.computeVertexNormals()
+          }
+          parts.push({ geometry, material: node.material, matrix: fit.clone().multiply(node.matrixWorld) })
+        })
+        return parts
+      })
       const each = Math.ceil(capacity / keys.length)
+      // a skin's share is spread over the moments, with room for more of them to be in step
+      const room = moments === 1 ? each : Math.ceil((each / moments) * 1.8) + 4
       const away = new THREE.Matrix4().makeTranslation(0, -1000, 0)
       const groups = []
       for (const key of keys) {
         const worn = await clothes(types.get(key) || types.get(0), base)
-        const meshes = parts.map((part) => {
-          const material = Array.isArray(part.material) ? part.material.map((m) => worn.get(m) || m) : worn.get(part.material) || part.material
-          const mesh = new THREE.InstancedMesh(part.geometry, material, each)
-          mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage)
-          mesh.frustumCulled = false
-          for (let i = 0; i < each; i++) mesh.setMatrixAt(i, away)
-          scene.add(mesh)
-          return mesh
-        })
-        groups.push({ meshes, used: 0, was: 0 })
+        groups.push(
+          frames.map((parts) => ({
+            parts,
+            used: 0,
+            was: 0,
+            meshes: parts.map((part) => {
+              const material = Array.isArray(part.material) ? part.material.map((m) => worn.get(m) || m) : worn.get(part.material) || part.material
+              const mesh = new THREE.InstancedMesh(part.geometry, material, room)
+              mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage)
+              mesh.frustumCulled = false
+              for (let i = 0; i < room; i++) mesh.setMatrixAt(i, away)
+              scene.add(mesh)
+              return mesh
+            }),
+          })),
+        )
       }
+      const every = groups.flat()
       const at = new THREE.Matrix4()
       const m = new THREE.Matrix4()
       return {
-        triangles: parts.reduce((sum, part) => sum + (part.geometry.index?.count ?? part.geometry.attributes.position.count) / 3, 0),
+        triangles: frames[0].reduce((sum, part) => sum + (part.geometry.index?.count ?? part.geometry.attributes.position.count) / 3, 0),
+        walks: motion.hasCycle,
         begin() {
-          for (const group of groups) (group.was = group.used), (group.used = 0)
+          for (const bucket of every) (bucket.was = bucket.used), (bucket.used = 0)
         },
-        /** Stand one of the crowd somewhere. False when its share of the copies is used up. */
-        put(i, x, y, z, heading) {
-          const group = groups[i % groups.length]
-          if (group.used >= each) return false
+        /** Stand one of the crowd somewhere, `stride` (0 to 1) of the way through its step. False if there is no room left. */
+        put(i, x, y, z, heading, stride = 0) {
+          const skin = groups[i % groups.length]
+          const first = Math.floor(stride * moments) % moments
+          // its own moment, or if that is full the next one along
+          let bucket = null
+          for (let k = 0; k < moments && !bucket; k++) if (skin[(first + k) % moments].used < room) bucket = skin[(first + k) % moments]
+          if (!bucket) return false
           at.makeRotationY(heading).setPosition(x, y, z)
-          group.meshes.forEach((mesh, p) => mesh.setMatrixAt(group.used, m.multiplyMatrices(at, parts[p].matrix)))
-          group.used++
+          bucket.meshes.forEach((mesh, p) => mesh.setMatrixAt(bucket.used, m.multiplyMatrices(at, bucket.parts[p].matrix)))
+          bucket.used++
           return true
         },
         end() {
-          for (const group of groups)
-            for (const mesh of group.meshes) {
-              for (let i = group.used; i < group.was; i++) mesh.setMatrixAt(i, away) // those no longer near
+          for (const bucket of every)
+            for (const mesh of bucket.meshes) {
+              for (let i = bucket.used; i < bucket.was; i++) mesh.setMatrixAt(i, away) // those that have stepped on
               mesh.instanceMatrix.needsUpdate = true
             }
         },
         remove() {
-          for (const group of groups) for (const mesh of group.meshes) (scene.remove(mesh), mesh.dispose())
+          for (const bucket of every) for (const mesh of bucket.meshes) (scene.remove(mesh), mesh.dispose())
         },
       }
     },
@@ -301,9 +347,7 @@ export function createAvatars({ scene, loadGLTF, heightAt }) {
       scene.add(group)
 
       let body = null
-      let mixer = null
-      let walk = null
-      let idle = null
+      let motion = null
       let wearing = -1
       let speakingUntil = 0
       let pop = 0
@@ -333,33 +377,18 @@ export function createAvatars({ scene, loadGLTF, heightAt }) {
           if (body) group.remove(body)
           body = next
           group.add(body)
-          mixer = walk = idle = null
-          if (base.clips.length) {
-            mixer = new THREE.AnimationMixer(body)
-            const find = (pattern) => base.clips.find((clip) => pattern.test(clip.name))
-            const walkClip = find(/walk|run|move/i) || base.clips[0]
-            const idleClip = find(/idle|stand|breath/i)
-            walk = mixer.clipAction(walkClip)
-            walk.play()
-            if (idleClip && idleClip !== walkClip) (idle = mixer.clipAction(idleClip)), idle.play()
-          }
+          motion = createMotion(THREE, body, base.rig)
         },
         /** Stand it at a place, facing a way, moving at a speed. */
         pose(x, z, heading, speed, dt, animate = true) {
           const k = Math.sin((Math.max(pop, 0) / 0.5) * Math.PI)
           pop -= dt
           // with no animation in the model, a walker bobs so that it does not glide
-          const bob = !mixer && speed > 0.1 ? Math.abs(Math.sin(performance.now() / 110 + x)) * 0.07 : 0
+          const bob = !motion?.hasCycle && speed > 0.1 ? Math.abs(Math.sin(performance.now() / 110 + x)) * 0.07 : 0
           group.position.set(x, heightAt(x, z) + 0.7 * k + bob, z)
           group.scale.set(1 + 0.3 * k, 1 - 0.25 * k, 1 + 0.3 * k)
           group.rotation.y = heading
-          if (mixer && animate) {
-            // one clip: it plays while walking and holds still otherwise. Two: they cross-fade.
-            const moving = Math.min(1, speed / 1.2)
-            if (idle) (walk.weight = moving), (idle.weight = 1 - moving)
-            else walk.timeScale = moving
-            mixer.update(dt)
-          }
+          if (animate) motion?.update(speed, dt)
           if (speakingUntil && performance.now() > speakingUntil) (speakingUntil = 0), tag.draw(name, false)
         },
         say(text) {

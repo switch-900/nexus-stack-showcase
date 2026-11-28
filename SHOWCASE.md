@@ -66,6 +66,8 @@ The society has a room of its own, named with a code kept in the address (`?lab=
 
 **Looks** (`src/agents/avatars.js`, `src/agents/registry.js`). A BRC-420 avatar's source inscription is a small `<metaverse>` document that names a GLB model and a texture for each of its materials. The page looks up all 77 candidates in the registry as it runs, one read each, and every one that is such a document becomes an avatar type. Each type found goes straight onto an avatar that was sharing its looks, so the district shows as many different avatars as it has people. A document is read as text: its model and texture ids are picked out, and its own script is never loaded or run. Many types share the Alex model and differ only in textures, so each model is loaded once and textures only for types being worn. **Spawn all avatar types** sets the population to one of each type found, however many that is. An avatar is a grey capsule only until its model arrives; if a model or texture will not load, the HUD gives the loader's own reason.
 
+**Movement** (`src/agents/motion.js`). A model is moved in whichever way it allows. If it has animation clips, an idle, a walk and a run are picked out by name: standing plays the idle (or, with none, the model's own rest pose), and walking plays the walk at the speed the avatar is actually going, so feet do not slide. If it has no clips, its arms and legs are found by name and swung from where they join the body, opposite arm with opposite leg. If it has neither, it cannot be animated. The Figures in the menu say which of these the Alex model is, with its clip or part names.
+
 **Language model.** At the **language model** mind, an avatar asks `globalThis.NEXUS_LLM({ me, interests, partner, history, topic })` for its line and uses its own words if that is missing or fails. An inscription cannot reach an outside server, so this works only where the page is hosted somewhere that can, or with a model that runs in the page. None is included.
 
 **The screen is kept clear.** Only the joystick and the Menu button are on it. The menu holds the controls, the figures, what is being said, the box to speak in, and the mind of an avatar you tap.
@@ -94,7 +96,7 @@ The list is what makes the build about 79 KB after brotli rather than 30 KB: eac
 
 ## Thousands of Alexes
 
-**Bots** in the menu adds up to 5,000 simulated players. Every one is drawn as the Alex model, in up to eight of the skins found so far. They are instanced: every part of the model is drawn once for all of them, which is what lets there be thousands, and it means they stand in the model's rest pose with no skeleton each. They wander and send their positions over the simulated mesh. They do not think or talk: the avatars with minds are the society above.
+**Bots** in the menu adds up to 5,000 simulated players. Every one is drawn as the Alex model, in up to eight of the skins found so far. They are instanced: every part of the model is drawn once for all of them, with no skeleton each, which is what lets there be thousands. They still walk: one copy of the model is stood at eight moments of its stride, each is kept as plain geometry, and every bot is drawn at the moment its own stride has reached, worked out from how far it has walked. They wander and send their positions over the simulated mesh. They do not think or talk: the avatars with minds are the society above.
 
 ## What is simulated
 
