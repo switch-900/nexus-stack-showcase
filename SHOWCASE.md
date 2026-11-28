@@ -31,14 +31,18 @@ Every setting changes in place, without reloading the page, and is kept in the a
 
 **Network** (`src/agents/society.js`). Each avatar calls the stack's `joinRoom()` for itself. What it knows of the others is what its own connection tells it: where they are from their state packets, what they say from their chat messages. Nothing is passed between avatars inside the page. When you type, your line goes out from your own connection and the nearest avatar within 15 m answers.
 
-- **Lumamesh**: real connections, at most 16 avatars a page, because each holds its own links.
-- **Simulated mesh**: the same code over `src/sim/mesh.js`, up to 60 avatars, nothing sent. The page uses this, and says so in capitals, when Lumamesh cannot be loaded.
+- **Lumamesh**: real connections, one set for each avatar. The page sets no limit: the browser decides how many it can keep, and if an avatar cannot join the page says how many did.
+- **Simulated mesh**: the same code over `src/sim/mesh.js`, nothing sent.
+
+The **Avatars** slider goes to 500. Every avatar hears every other, so the work grows with the square of the number. The page uses this, and says so in capitals, when Lumamesh cannot be loaded.
 
 The society has a room of its own, named with a code kept in the address (`?lab=`), so one visitor's experiment never lands in another's room or in the showcase's public room. Share the address to bring someone into yours.
 
-**Looks** (`src/agents/avatars.js`, `src/agents/registry.js`). A BRC-420 avatar's source inscription is a small `<metaverse>` document that names a GLB model and a texture for each of its materials. The page looks up all 77 candidates in the registry as it runs, one read each, and every one that is such a document becomes an avatar type. Each type found goes straight onto an avatar that was sharing its looks, so the district shows as many different avatars as it has people. A document is read as text: its model and texture ids are picked out, and its own script is never loaded or run. Many types share the Alex model and differ only in textures, so each model is loaded once and textures only for types being worn. **Spawn all avatar types** sets the population to one of each type found. An avatar is a grey capsule only until its model arrives; if a model or texture will not load, the HUD gives the loader's own reason.
+**Looks** (`src/agents/avatars.js`, `src/agents/registry.js`). A BRC-420 avatar's source inscription is a small `<metaverse>` document that names a GLB model and a texture for each of its materials. The page looks up all 77 candidates in the registry as it runs, one read each, and every one that is such a document becomes an avatar type. Each type found goes straight onto an avatar that was sharing its looks, so the district shows as many different avatars as it has people. A document is read as text: its model and texture ids are picked out, and its own script is never loaded or run. Many types share the Alex model and differ only in textures, so each model is loaded once and textures only for types being worn. **Spawn all avatar types** sets the population to one of each type found, however many that is. An avatar is a grey capsule only until its model arrives; if a model or texture will not load, the HUD gives the loader's own reason.
 
 **Language model.** At the **language model** mind, an avatar asks `globalThis.NEXUS_LLM({ me, interests, partner, history, topic })` for its line and uses its own words if that is missing or fails. An inscription cannot reach an outside server, so this works only where the page is hosted somewhere that can, or with a model that runs in the page. None is included.
+
+**The screen is kept clear.** Only the joystick and the Menu button are on it. The menu holds the controls, the figures, what is being said, the box to speak in, and the mind of an avatar you tap.
 
 **Controls.** Start, pause, stop; number of avatars; mind (wander only, own mind, language model); social activity; conversation; network; spawn all avatar types. Tap an avatar to read its traits, what it is doing, its thoughts and its conversations. The HUD shows drawing (frames, draw calls) and network (state packets, lines, bytes, refused messages, thinking time) on separate lines.
 
@@ -64,7 +68,7 @@ The list is what makes the build about 79 KB after brotli rather than 30 KB: eac
 
 ## Thousands of Alexes
 
-**Bots** in the menu adds up to 5,000 simulated players. Up to 1,000 of those nearest you are drawn as the Alex model, in up to eight of the skins found so far; the rest are capsules. They are instanced: every part of the model is drawn once for all of them, which is what lets there be thousands, and it means they stand in the model's rest pose with no skeleton each. They wander and send their positions over the simulated mesh. They do not think or talk: the avatars with minds are the society above, 16 a page on Lumamesh, because each of those holds real connections.
+**Bots** in the menu adds up to 5,000 simulated players. Up to 1,000 of those nearest you are drawn as the Alex model, in up to eight of the skins found so far; the rest are capsules. They are instanced: every part of the model is drawn once for all of them, which is what lets there be thousands, and it means they stand in the model's rest pose with no skeleton each. They wander and send their positions over the simulated mesh. They do not think or talk: the avatars with minds are the society above.
 
 ## What is simulated
 

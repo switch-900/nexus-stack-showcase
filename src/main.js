@@ -61,7 +61,7 @@ const S = {
   speed: num('speed', 8) || 8,
   gpu: params.get('gpu') === 'webgpu' ? 'webgpu' : 'webgl',
 }
-const MOST = { LumaMesh: 16, simulated: 60 } // avatars one page can run: each real one holds its own connections
+const MOST = 500 // as far as the Avatars slider goes. Nothing else limits it: on Lumamesh each avatar holds real connections, and the browser decides how many it can keep
 
 document.title = GAME.title
 const $ = (id) => document.getElementById(id)
@@ -328,7 +328,6 @@ function applyMind() {
 function setPopulation(n) {
   return (changing = changing.then(async () => {
     if (!society) await connectSociety()
-    n = Math.min(n, MOST[S.net])
     const have = society.agents.length
     if (n < have) {
       for (const agent of society.agents.slice(n)) {
@@ -348,7 +347,9 @@ function setPopulation(n) {
     S.avatars = society.agents.length
     controls?.refresh()
   }).catch((err) => {
-    status.net = `network: avatars could not join (${why(err)})`
+    status.net = `network: ${society?.agents.length || 0} avatars joined, then the next could not (${why(err)})`
+    S.avatars = society?.agents.length || 0
+    controls?.refresh()
     drawHud()
   }))
 }
@@ -367,7 +368,7 @@ async function stopSociety() {
 
 /** One avatar of every type found so far, as many as one page can run. */
 async function spawnAllTypes() {
-  await setPopulation(Math.min(Math.max(S.avatars, avatars.types.size), MOST[S.net]))
+  await setPopulation(Math.max(S.avatars, avatars.types.size))
   const spare = [...avatars.types.keys()].filter((key) => !wearers(key).length)
   for (const key of spare) {
     const crowded = [...avatars.types.keys()].map(wearers).sort((p, q) => q.length - p.length)[0]
@@ -398,6 +399,7 @@ function select(agent) {
   selected = agent
   if (agent) avatars.list.get(agent.id)?.mark(true)
   $('inspect').hidden = !agent
+  if (agent) openMenu(true) // tapping an avatar is asking to see its mind, which is in the menu
   drawInspector()
 }
 function drawInspector() {
@@ -603,17 +605,20 @@ async function wallet() {
 
 // ---- controls: lil-gui from chain, in a panel that drops down from Menu ----------------------
 
-$('menu').onclick = () => {
-  $('panel').hidden = !$('panel').hidden
-  $('menu').textContent = $('panel').hidden ? 'Menu ▾' : 'Menu ▴'
+// The screen is left clear: the figures, the controls, what is being said, the box to
+// speak in and an avatar's mind are all in the menu. Only the stick stays out.
+function openMenu(open) {
+  $('drawer').hidden = !open
+  $('menu').textContent = open ? 'Menu ▴' : 'Menu ▾'
 }
+$('menu').onclick = () => openMenu($('drawer').hidden)
 const controls = await createControls($('panel'), libs.lilGui, remember)
 {
   const sim = controls.folder('Simulation')
   sim.action('Start', () => (society ? society.resume() : setPopulation(S.avatars || GAME.avatars)))
   sim.action('Pause', () => society?.pause())
   sim.action('Stop: all avatars leave', stopSociety)
-  sim.range('Avatars', S, 'avatars', 0, MOST.simulated, 1, setPopulation)
+  sim.range('Avatars', S, 'avatars', 0, MOST, 1, setPopulation)
   sim.choice('Mind', S, 'mind', MINDS, applyMind)
   sim.range('Social activity', S, 'social', 0, 1, 0.05, applyMind)
   sim.range('Conversation', S, 'talk', 0, 1, 0.05, applyMind)

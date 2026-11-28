@@ -25,6 +25,8 @@ export function createTouch(el, stickEl) {
   let dy = 0
   let zoom = 1
   let pinch = 0
+  // on a touch screen the stick is there from the start
+  if (stickEl && globalThis.matchMedia?.('(pointer: coarse)').matches) stickEl.hidden = false
 
   // keys typed into a text field are not for the game
   const typing = (e) => {
