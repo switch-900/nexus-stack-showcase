@@ -7,10 +7,12 @@
 //   Lumamesh        a real room: anyone else with this page open walks beside you (orange)
 //   wallet, 0NS     Connect wallet, then your address and your .0ns names
 //   Rapier          Physics: balls dropped on the district
-//   three/webgpu    Renderer: the WebGPU renderer
+//   three/webgpu    the WebGPU renderer
 //   crowd           SIMULATED players (white), to load the multiplayer and drawing
 //                   code without needing a thousand people. See src/sim/.
 //
+// The buttons change a setting where you stand: the page is never reloaded. The
+// same settings can be given in the address, to start with them or share them:
 //   ?bitmap=840000  which district        ?nick=alice    the name other players see
 //   ?crowd=1000     simulated players     ?balls=500     physics balls
 //   ?boxes=20000    extra boxes to draw   ?gpu=webgpu    the WebGPU renderer
@@ -25,45 +27,91 @@ const params = new URLSearchParams(location.search)
 const count = (key, fallback) => Math.max(0, Math.floor(Number(params.get(key) ?? fallback)) || 0)
 const bitmapNumber = Number(params.get('bitmap') ?? GAME.bitmap)
 const nick = params.get('nick') || 'player-' + Math.random().toString(36).slice(2, 6)
-const CROWD = count('crowd', GAME.crowd)
-const BALLS = count('balls', 0)
-const BOXES = count('boxes', 0)
 
 document.title = GAME.title
 const hud = document.getElementById('hud')
-const status = { district: 'loading', players: 'offline', renderer: 'WebGL', wallet: 'not connected', physics: '', crowd: '', perf: '' }
+const status = { district: 'loading', players: 'offline', renderer: 'WebGL', perf: '', wallet: '', crowd: '', physics: '', boxes: '' }
 /** A short reason for the HUD: a loader's own error names a long address. */
 const why = (err) => (/dynamically imported module|^ord /.test(err.message) ? 'could not be read from chain' : err.message)
 const drawHud = () =>
-  (hud.textContent = [
-    `${GAME.title} · ${bitmapNumber}.bitmap · ${status.district} · other players: ${status.players}`,
-    `wallet: ${status.wallet}`,
-    status.crowd,
-    status.physics,
-    `${status.renderer}${status.perf}`,
-  ]
+  (hud.textContent = [`${bitmapNumber}.bitmap · ${status.district} · ${status.players}`, status.renderer + status.perf, status.crowd, status.physics, status.wallet]
     .filter(Boolean)
     .join('\n'))
 drawHud()
 
 // ---- renderer: WebGL, or three's WebGPU renderer from chain -------------------
+// Changing renderer makes a new engine and moves the scene across to it.
 
-let renderer
-if (params.get('gpu') === 'webgpu') {
-  try {
-    const { WebGPURenderer } = await import('three/webgpu')
-    renderer = new WebGPURenderer({ antialias: true })
-    await renderer.init()
-    status.renderer = renderer.backend.isWebGPUBackend ? 'WebGPU' : 'WebGPU renderer on WebGL 2 (this browser has no WebGPU)'
-  } catch (err) {
-    renderer = undefined
-    status.renderer = `WebGL (the WebGPU renderer ${why(err)})`
+let game = null
+let input = null
+let ready = false // the engine draws from the start; the loop waits for the world
+const loop = { update, frame }
+async function useRenderer(kind) {
+  let renderer
+  let label = 'WebGL'
+  if (kind === 'webgpu') {
+    try {
+      const { WebGPURenderer } = await import('three/webgpu')
+      renderer = new WebGPURenderer({ antialias: true })
+      await renderer.init()
+      label = renderer.backend.isWebGPUBackend ? 'WebGPU' : 'WebGPU renderer on WebGL 2 (no WebGPU in this browser)'
+    } catch (err) {
+      renderer = undefined
+      label = `WebGL (the WebGPU renderer ${why(err)})`
+    }
   }
+  const next = createEngine({ parent: document.getElementById('app'), ...(renderer ? { renderer } : {}) })
+  if (game) {
+    for (const child of [...game.scene.children]) next.scene.add(child)
+    input.dispose()
+    game.dispose()
+  }
+  game = next
+  input = createInput(game.renderer.domElement)
+  game.add(loop)
+  game.start()
+  status.renderer = label
+  drawHud()
+  return renderer ? 'webgpu' : 'webgl'
 }
-const game = createEngine({ parent: document.getElementById('app'), ...(renderer ? { renderer } : {}) })
-const input = createInput(game.renderer.domElement)
+
+// ---- controls -------------------------------------------------------------------
+
+const panel = document.getElementById('panel')
+function button(label, onClick) {
+  const b = document.createElement('button')
+  b.textContent = label
+  b.onclick = () => onClick(b)
+  panel.appendChild(b)
+  return b
+}
+/** Keep the setting in the address, so the link opens the page as it is now. */
+function remember(key, value) {
+  params.set(key, value)
+  try {
+    history.replaceState(null, '', '?' + params)
+  } catch {} // a sandboxed frame may refuse: the setting still applies
+}
+/** A button that steps a setting through its values, applying each one in place. */
+function cycle(name, key, first, values, apply) {
+  let current = first
+  let busy = false
+  const label = (v) => `${name}: ${v === 0 ? 'off' : v}`
+  const b = button(label(current), async () => {
+    if (busy) return
+    busy = true
+    const next = values[(values.indexOf(current) + 1) % values.length]
+    b.textContent = `${name}: …`
+    current = (await apply(next)) ?? next
+    remember(key, current)
+    b.textContent = label(current)
+    busy = false
+  })
+}
 
 // ---- world: one box per transaction in the block ------------------------------
+
+const firstRenderer = await useRenderer(params.get('gpu'))
 
 // in an inscription this throws if the chain cannot be read: say so on screen
 const layout = await loadDistrict(bitmapNumber).catch((err) => {
@@ -88,11 +136,23 @@ function instanced(geometry, color, n) {
   game.scene.add(mesh)
   return mesh
 }
+function discard(mesh, keepGeometry) {
+  game.scene.remove(mesh)
+  if (!keepGeometry) mesh.geometry.dispose()
+  mesh.material.dispose()
+  mesh.dispose?.()
+}
 
-if (BOXES) {
-  const boxes = instanced(new THREE.BoxGeometry(1, 1, 1), 0x3a6ea5, BOXES)
-  const side = Math.ceil(Math.sqrt(BOXES))
-  for (let i = 0; i < BOXES; i++) {
+// ---- extra boxes: load for the GPU ----------------------------------------------
+
+let boxes = null
+function setBoxes(n) {
+  if (boxes) discard(boxes)
+  boxes = null
+  if (!n) return
+  boxes = instanced(new THREE.BoxGeometry(1, 1, 1), 0x3a6ea5, n)
+  const side = Math.ceil(Math.sqrt(n))
+  for (let i = 0; i < n; i++) {
     const h = 1 + ((i * 2654435761) % 7)
     boxes.setMatrixAt(i, matrix.makeScale(0.8, h, 0.8).setPosition(((i % side) - side / 2) * 1.6, h / 2, district.size.z / 2 + 6 + Math.floor(i / side) * 1.6))
   }
@@ -110,11 +170,15 @@ const player = addAvatar(0xf7931a)
 const others = new Map() // peer id -> mesh
 
 let room = null
+const showPlayers = () => {
+  const n = room.peers.size
+  status.players = n === 1 ? '1 other player here' : `${n} other players here`
+  drawHud()
+}
 joinRoom(`${GAME.name}-${bitmapNumber}`, { nick })
   .then((joined) => {
     room = joined
-    status.players = room.peers.size
-    drawHud()
+    showPlayers()
   })
   .catch((err) => console.warn('[net] single player:', err.message))
 
@@ -123,53 +187,68 @@ joinRoom(`${GAME.name}-${bitmapNumber}`, { nick })
 // few links and messages are passed on, as in a large real room. Nothing is sent.
 
 let crowd = null
-if (CROWD) {
+async function setCrowd(n) {
+  if (crowd) {
+    crowd.bots.stop()
+    crowd.room.leave()
+    discard(crowd.mesh, true) // the capsule shape is shared with the real players
+  }
+  crowd = null
+  status.crowd = ''
+  if (!n) return
   const sim = createSimMesh({ degree: 6 })
   const simRoom = await joinRoom('crowd', { nick, mesh: sim })
-  addBots(sim, simRoom.roomId, CROWD, { area: Math.min(district.size.x, district.size.z) })
-  const shapeOf = sim.stats(simRoom.roomId)
-  crowd = { sim, room: simRoom, mesh: instanced(shape, 0xffffff, CROWD), packets: 0, last: 0 }
-  status.crowd = `crowd: ${CROWD} SIMULATED players · each holds about ${shapeOf.linksPerMember.toFixed(0)} links, not ${CROWD} · a message crosses the room in ${shapeOf.hopsMax} hops`
-  drawHud()
+  const bots = addBots(sim, simRoom.roomId, n, { area: Math.min(district.size.x, district.size.z) })
+  const net = sim.stats(simRoom.roomId)
+  crowd = { sim, room: simRoom, bots, mesh: instanced(shape, 0xffffff, n), last: 0, about: `crowd: ${n} simulated · about ${net.linksPerMember.toFixed(0)} links each · ${net.hopsMax} hops across` }
+  status.crowd = crowd.about
 }
 
 // ---- physics: Rapier from chain -------------------------------------------------
 
 let physics = null
-if (BALLS) {
+async function setBalls(n) {
+  if (physics) {
+    discard(physics.mesh)
+    physics.world.free()
+  }
+  physics = null
+  status.physics = ''
+  if (!n) return
   status.physics = 'physics: loading Rapier from chain'
   drawHud()
-  loadRapier()
-    .then((RAPIER) => {
-      const world = new RAPIER.World({ x: 0, y: -9.81, z: 0 })
-      world.createCollider(RAPIER.ColliderDesc.cuboid(district.size.x, 0.5, district.size.z).setTranslation(0, -0.5, 0))
-      const bodies = []
-      const side = Math.ceil(Math.cbrt(BALLS))
-      for (let i = 0; i < BALLS; i++) {
-        const body = world.createRigidBody(
-          RAPIER.RigidBodyDesc.dynamic().setTranslation(((i % side) - side / 2) * 1.2, 12 + Math.floor(i / (side * side)) * 1.2, ((Math.floor(i / side) % side) - side / 2) * 1.2),
-        )
-        world.createCollider(RAPIER.ColliderDesc.ball(0.45).setRestitution(0.5), body)
-        bodies.push(body)
-      }
-      physics = { world, bodies, mesh: instanced(new THREE.SphereGeometry(0.45, 12, 8), 0x7fd18b, BALLS), ms: 0, steps: 0 }
-    })
-    .catch((err) => {
-      status.physics = `physics: Rapier ${why(err)}`
-      drawHud()
-    })
+  let RAPIER
+  try {
+    RAPIER = await loadRapier()
+  } catch (err) {
+    status.physics = `physics: Rapier ${why(err)}`
+    return 0
+  }
+  const world = new RAPIER.World({ x: 0, y: -9.81, z: 0 })
+  world.createCollider(RAPIER.ColliderDesc.cuboid(district.size.x, 0.5, district.size.z).setTranslation(0, -0.5, 0))
+  const bodies = []
+  const side = Math.ceil(Math.cbrt(n))
+  for (let i = 0; i < n; i++) {
+    const body = world.createRigidBody(
+      RAPIER.RigidBodyDesc.dynamic().setTranslation(((i % side) - side / 2) * 1.2, 12 + Math.floor(i / (side * side)) * 1.2, ((Math.floor(i / side) % side) - side / 2) * 1.2),
+    )
+    world.createCollider(RAPIER.ColliderDesc.ball(0.45).setRestitution(0.5), body)
+    bodies.push(body)
+  }
+  physics = { world, bodies, n, mesh: instanced(new THREE.SphereGeometry(0.45, 12, 8), 0x7fd18b, n), ms: 0, steps: 0 }
+  status.physics = `physics: ${n} balls`
 }
 
 // ---- wallet, ownership, names ---------------------------------------------------
 
 async function showAccount(account) {
-  if (!account) return (status.wallet = 'not connected'), drawHud()
+  if (!account) return (status.wallet = ''), drawHud()
   const short = account.address.slice(0, 8) + '…' + account.address.slice(-4)
-  status.wallet = `${account.wallet} ${short}`
+  status.wallet = `wallet: ${account.wallet} ${short}`
   drawHud()
   // each of these is read from chain, so each can fail on its own
   const [owner, names] = await Promise.allSettled([ownsBitmap(account.address, bitmapNumber), myNames()])
-  const parts = [`${account.wallet} ${short}`]
+  const parts = [`wallet: ${account.wallet} ${short}`]
   if (names.status === 'fulfilled' && names.value.length) parts.push(names.value.map((r) => r.name + '.0ns').join(', '))
   parts.push(owner.status === 'rejected' ? 'ownership not checked (chain not reachable)' : owner.value ? `owns ${bitmapNumber}.bitmap` : `does not own ${bitmapNumber}.bitmap`)
   status.wallet = parts.join(' · ')
@@ -178,39 +257,26 @@ async function showAccount(account) {
 }
 onAccount(showAccount).catch(() => {}) // the wallet SDK loads on first use: no chain, no wallet line
 
-// ---- controls -------------------------------------------------------------------
-
-const panel = document.getElementById('panel')
-function button(label, onClick) {
-  const b = document.createElement('button')
-  b.textContent = label
-  b.onclick = onClick
-  panel.appendChild(b)
-  return b
-}
-/** A button that steps a setting through its values and reloads the page with it. */
-function cycle(label, key, current, values) {
-  button(`${label}: ${current}`, () => {
-    const next = values[(values.indexOf(String(current)) + 1) % values.length]
-    params.set(key, next)
-    location.search = params
-  })
-}
 button('Connect wallet', async () => {
-  status.wallet = 'connecting'
+  status.wallet = 'wallet: connecting'
   drawHud()
   try {
     const out = await connectWallet()
-    if (out?.redirected) status.wallet = 'opening your wallet app'
+    if (out?.redirected) status.wallet = 'wallet: opening your wallet app'
   } catch (err) {
-    status.wallet = err.code === 'NO_WALLET' ? 'no Bitcoin wallet found in this browser' : `not connected (${why(err)})`
+    status.wallet = err.code === 'NO_WALLET' ? 'wallet: no Bitcoin wallet found in this browser' : `wallet: not connected (${why(err)})`
   }
   drawHud()
 })
-cycle('Crowd', 'crowd', CROWD, ['0', '200', '1000', '2000'])
-cycle('Physics', 'balls', BALLS, ['0', '200', '1000'])
-cycle('Boxes', 'boxes', BOXES, ['0', '20000', '100000'])
-cycle('Renderer', 'gpu', params.get('gpu') === 'webgpu' ? 'webgpu' : 'webgl', ['webgl', 'webgpu'])
+cycle('Crowd', 'crowd', count('crowd', GAME.crowd), [0, 200, 1000, 2000], setCrowd)
+cycle('Physics', 'balls', count('balls', 0), [0, 200, 1000], setBalls)
+cycle('Boxes', 'boxes', count('boxes', 0), [0, 20000, 100000], setBoxes)
+cycle('Renderer', 'gpu', firstRenderer, ['webgl', 'webgpu'], useRenderer)
+
+setBoxes(count('boxes', 0))
+await setCrowd(count('crowd', GAME.crowd))
+setBalls(count('balls', 0)).then(drawHud)
+drawHud()
 
 // ---- loop -----------------------------------------------------------------------
 
@@ -220,88 +286,87 @@ let frames = 0
 let since = performance.now()
 let drawn = { calls: 0, triangles: 0 }
 
-game.add({
-  // fixed 60 times a second: movement and game rules go here
-  update(dt) {
-    const { x, y } = input.move
-    player.position.x += (x * Math.cos(yaw) - y * Math.sin(yaw)) * SPEED * dt
-    player.position.z -= (x * Math.sin(yaw) + y * Math.cos(yaw)) * SPEED * dt
-    player.position.y = district.heightAt(player.position.x, player.position.z)
-    const state = { x: player.position.x, y: player.position.y, z: player.position.z }
-    room?.setState(state)
-    crowd?.room.setState(state)
-    if (physics) {
-      const t = performance.now()
-      physics.world.step()
-      physics.ms += performance.now() - t
-      physics.steps++
-    }
-  },
-  // once per drawn frame: camera and other players
-  frame() {
-    yaw -= input.look().dx * 0.005
-    const p = player.position
-    game.camera.position.set(p.x + Math.sin(yaw) * 9, p.y + 6, p.z + Math.cos(yaw) * 9)
-    game.camera.lookAt(p.x, p.y + 1, p.z)
+// fixed 60 times a second: movement and game rules go here
+function update(dt) {
+  if (!ready) return
+  const { x, y } = input.move
+  player.position.x += (x * Math.cos(yaw) - y * Math.sin(yaw)) * SPEED * dt
+  player.position.z -= (x * Math.sin(yaw) + y * Math.cos(yaw)) * SPEED * dt
+  player.position.y = district.heightAt(player.position.x, player.position.z)
+  const state = { x: player.position.x, y: player.position.y, z: player.position.z }
+  room?.setState(state)
+  crowd?.room.setState(state)
+  if (physics) {
+    const t = performance.now()
+    physics.world.step()
+    physics.ms += performance.now() - t
+    physics.steps++
+  }
+}
 
-    if (room) {
-      for (const peer of room.peers.values()) {
-        const state = peer.sample()
-        if (!state) continue
-        if (!others.has(peer.id)) others.set(peer.id, addAvatar(0xf7931a))
-        others.get(peer.id).position.set(state.x, state.y, state.z)
-      }
-      for (const [id, mesh] of others)
-        if (!room.peers.has(id)) {
-          game.scene.remove(mesh)
-          others.delete(id)
-        }
-      if (status.players !== room.peers.size) {
-        status.players = room.peers.size
-        drawHud()
-      }
-    }
+// once per drawn frame: camera and other players
+function frame() {
+  if (!ready) return
+  yaw -= input.look().dx * 0.005
+  const p = player.position
+  game.camera.position.set(p.x + Math.sin(yaw) * 9, p.y + 6, p.z + Math.cos(yaw) * 9)
+  game.camera.lookAt(p.x, p.y + 1, p.z)
 
-    if (crowd) {
-      let i = 0
-      for (const peer of crowd.room.peers.values()) {
-        const s = peer.sample()
-        // a bot not heard from yet is parked out of sight: the instance count stays fixed
-        crowd.mesh.setMatrixAt(i++, s ? matrix.makeTranslation(s.x, district.heightAt(s.x, s.z), s.z) : matrix.makeTranslation(0, -1000, 0))
+  if (room) {
+    for (const peer of room.peers.values()) {
+      const state = peer.sample()
+      if (!state) continue
+      if (!others.has(peer.id)) others.set(peer.id, addAvatar(0xf7931a))
+      others.get(peer.id).position.set(state.x, state.y, state.z)
+    }
+    for (const [id, mesh] of others)
+      if (!room.peers.has(id)) {
+        game.scene.remove(mesh)
+        others.delete(id)
       }
-      crowd.mesh.instanceMatrix.needsUpdate = true
-    }
-    if (physics) {
-      physics.bodies.forEach((body, i) => {
-        const t = body.translation()
-        physics.mesh.setMatrixAt(i, matrix.makeTranslation(t.x, t.y, t.z))
-      })
-      physics.mesh.instanceMatrix.needsUpdate = true
-    }
+    if (!status.players.startsWith(room.peers.size + ' ')) showPlayers()
+  }
 
-    // the renderer's counts for this frame exist only once it has drawn, which is after this function
-    setTimeout(() => {
-      const info = game.renderer.info.render
-      drawn = { calls: info.drawCalls ?? info.calls, triangles: info.triangles }
+  if (crowd) {
+    let i = 0
+    for (const peer of crowd.room.peers.values()) {
+      const s = peer.sample()
+      // a bot not heard from yet is parked out of sight: the instance count stays fixed
+      crowd.mesh.setMatrixAt(i++, s ? matrix.makeTranslation(s.x, district.heightAt(s.x, s.z), s.z) : matrix.makeTranslation(0, -1000, 0))
+    }
+    crowd.mesh.instanceMatrix.needsUpdate = true
+  }
+  if (physics) {
+    physics.bodies.forEach((body, i) => {
+      const t = body.translation()
+      physics.mesh.setMatrixAt(i, matrix.makeTranslation(t.x, t.y, t.z))
     })
-    frames++
-    const now = performance.now()
-    if (now - since < 1000) return
-    const secs = (now - since) / 1000
-    status.perf = ` · ${Math.round(frames / secs)} fps · ${drawn.calls} draw calls · ${drawn.triangles.toLocaleString()} triangles`
-    if (crowd) {
-      const got = crowd.sim.counters.deliveries
-      status.perf += ` · ${Math.round((got - crowd.last) / secs).toLocaleString()} crowd packets in /s`
-      crowd.last = got
-    }
-    if (physics?.steps) {
-      status.physics = `physics: ${BALLS} balls · ${(physics.ms / physics.steps).toFixed(1)} ms a step · Rapier from chain`
-      physics.ms = physics.steps = 0
-    }
-    frames = 0
-    since = now
-    drawHud()
-  },
-})
+    physics.mesh.instanceMatrix.needsUpdate = true
+  }
 
-game.start()
+  // the renderer's counts for this frame exist only once it has drawn, which is after this function
+  const renderer = game.renderer
+  setTimeout(() => {
+    const info = renderer.info.render
+    drawn = { calls: info.drawCalls ?? info.calls, triangles: info.triangles }
+  })
+  frames++
+  const now = performance.now()
+  if (now - since < 1000) return
+  const secs = (now - since) / 1000
+  status.perf = ` · ${Math.round(frames / secs)} fps · ${drawn.calls} draw calls · ${drawn.triangles.toLocaleString()} triangles`
+  if (crowd) {
+    const got = crowd.sim.counters.deliveries
+    status.crowd = `${crowd.about} · ${Math.round((got - crowd.last) / secs).toLocaleString()} packets in /s`
+    crowd.last = got
+  }
+  if (physics?.steps) {
+    status.physics = `physics: ${physics.n} balls · ${(physics.ms / physics.steps).toFixed(1)} ms a step`
+    physics.ms = physics.steps = 0
+  }
+  frames = 0
+  since = now
+  drawHud()
+}
+
+ready = true

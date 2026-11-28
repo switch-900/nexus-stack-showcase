@@ -16,7 +16,7 @@ A copy of the Nexus Stack whose game is an example of what the stack can do. Not
 | WebGPU renderer | **Renderer** | `three/webgpu` |
 | Multiplayer at size | **Crowd**: simulated players, in white | nothing: see below |
 
-The buttons reload the page with a setting changed, so any state can be shared as a link:
+The buttons change a setting where you stand, without reloading the page, and keep it in the address so any state can be shared as a link:
 
 `?bitmap=840000` `?nick=alice` `?crowd=1000` `?balls=500` `?boxes=20000` `?gpu=webgpu`
 
