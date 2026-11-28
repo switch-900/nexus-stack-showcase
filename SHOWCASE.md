@@ -14,11 +14,18 @@ A copy of the Nexus Stack whose game is an example of what the stack can do. Not
 | Wallet, 0NS | **Connect wallet**, then your address, your `.0ns` names, and gold if you own the district | `nexus-wallet`, `0ns` |
 | Rapier | **Physics**: balls dropped on the district | Rapier, through `loadRapier()` |
 | WebGPU renderer | **Renderer** | `three/webgpu` |
+| glTF loader, ord reads | **Assets**: 3D models from BRC-420 deploys, stood on the parcels nearest the middle | `gltf-draco`, and each model from `/content/<source id>` |
 | Multiplayer at size | **Crowd**: simulated players, in white | nothing: see below |
 
 The buttons change a setting where you stand, without reloading the page, and keep it in the address so any state can be shared as a link:
 
-`?bitmap=840000` `?nick=alice` `?crowd=1000` `?balls=500` `?boxes=20000` `?gpu=webgpu`
+`?bitmap=840000` `?nick=alice` `?crowd=1000` `?balls=500` `?boxes=20000` `?assets=50` `?gpu=webgpu`
+
+## The BRC-420 models
+
+A BRC-420 deploy names a source inscription, which is the asset itself; a mint is only a token pointing at it. The showcase draws the source, from `/content/<source id>`, and never a deploy or a mint.
+
+`src/brc420.js` lists 48 sources taken from the BitmapIndexer's `brc420/deploys.json`, chosen by name. A name does not say what a source is, and many are web pages or images, so the page reads each source's content type from chain and keeps only glTF / GLB files of 4 MB or less. The HUD says how many it found, how many megabytes it read, and how many listed sources were not models. Each model is scaled to stand inside its parcel.
 
 ## What is simulated
 

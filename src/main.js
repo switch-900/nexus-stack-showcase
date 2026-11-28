@@ -8,6 +8,7 @@
 //   wallet, 0NS     Connect wallet, then your address and your .0ns names
 //   Rapier          Physics: balls dropped on the district
 //   three/webgpu    the WebGPU renderer
+//   BRC-420         Assets: real 3D models from BRC-420 deploys, stood on the parcels
 //   crowd           SIMULATED players (white), to load the multiplayer and drawing
 //                   code without needing a thousand people. See src/sim/.
 //
@@ -16,9 +17,11 @@
 //   ?bitmap=840000  which district        ?nick=alice    the name other players see
 //   ?crowd=1000     simulated players     ?balls=500     physics balls
 //   ?boxes=20000    extra boxes to draw   ?gpu=webgpu    the WebGPU renderer
+//   ?assets=50      parcels given a BRC-420 model
 
 import * as THREE from 'three'
-import { createEngine, createInput, loadDistrict, buildDistrict, joinRoom, loadRapier, ownsBitmap, connectWallet, onAccount, myNames } from './stack/index.js'
+import { createEngine, createInput, loadDistrict, buildDistrict, joinRoom, loadRapier, loadGLTF, ownsBitmap, connectWallet, onAccount, myNames } from './stack/index.js'
+import { BRC420_SOURCES, findModels, fitToParcel } from './brc420.js'
 import { createSimMesh } from './sim/mesh.js'
 import { addBots } from './sim/bots.js'
 import { GAME } from './config.js'
@@ -30,11 +33,11 @@ const nick = params.get('nick') || 'player-' + Math.random().toString(36).slice(
 
 document.title = GAME.title
 const hud = document.getElementById('hud')
-const status = { district: 'loading', players: 'offline', renderer: 'WebGL', perf: '', wallet: '', crowd: '', physics: '', boxes: '' }
+const status = { district: 'loading', players: 'offline', renderer: 'WebGL', perf: '', wallet: '', crowd: '', physics: '', assets: '' }
 /** A short reason for the HUD: a loader's own error names a long address. */
 const why = (err) => (/dynamically imported module|^ord /.test(err.message) ? 'could not be read from chain' : err.message)
 const drawHud = () =>
-  (hud.textContent = [`${bitmapNumber}.bitmap · ${status.district} · ${status.players}`, status.renderer + status.perf, status.crowd, status.physics, status.wallet]
+  (hud.textContent = [`${bitmapNumber}.bitmap · ${status.district} · ${status.players}`, status.renderer + status.perf, status.crowd, status.physics, status.assets, status.wallet]
     .filter(Boolean)
     .join('\n'))
 drawHud()
@@ -239,6 +242,77 @@ async function setBalls(n) {
   status.physics = `physics: ${n} balls`
 }
 
+// ---- BRC-420 models on the parcels -----------------------------------------------
+// Each deploy's source inscription, which is the asset itself, drawn from
+// /content/<source id>. The chain says which sources are models: see src/brc420.js.
+
+const assets = { found: null, loaded: new Map(), placed: [], run: 0 }
+async function setAssets(n) {
+  const run = ++assets.run
+  for (const holder of assets.placed) game.scene.remove(holder)
+  assets.placed = []
+  status.assets = ''
+  if (!n) return
+  status.assets = `assets: reading ${BRC420_SOURCES.length} BRC-420 sources from chain`
+  drawHud()
+  const { models, skipped } = (assets.found ??= await findModels(BRC420_SOURCES))
+  if (run !== assets.run) return
+  if (!models.length) {
+    const unread = skipped.unread === BRC420_SOURCES.length
+    if (unread) assets.found = null // ask again next time
+    status.assets = unread ? 'assets: the BRC-420 sources could not be read from chain' : `assets: none of the ${BRC420_SOURCES.length} listed BRC-420 sources is a glTF model`
+    return 0
+  }
+
+  // the parcels nearest the middle, where the player starts, shared out among the models
+  const top = new THREE.Vector3()
+  const parcels = layout.slots
+    .map((slot, i) => ({ i, span: slot.size * district.cell, far: district.slotTop(i, top).setY(0).length() }))
+    .sort((a, b) => a.far - b.far)
+    .slice(0, n)
+  const wanted = models.slice(0, parcels.length)
+  const box = new THREE.Box3()
+  let bytes = 0
+  let failed = 0
+  const report = (loading) =>
+    (status.assets =
+      `assets: ${assets.placed.length} parcels with a BRC-420 model · ${wanted.length - failed} models, ${(bytes / 1e6).toFixed(1)} MB from chain` +
+      (loading ? ` · loading ${loading}` : '') +
+      (failed ? ` · ${failed} did not load` : '') +
+      (skipped.notModel ? ` · ${skipped.notModel} of ${BRC420_SOURCES.length} listed sources are not models` : ''))
+
+  // one model at a time: each is a large read
+  for (let m = 0; m < wanted.length; m++) {
+    const model = wanted[m]
+    report(model.name)
+    drawHud()
+    let scene = assets.loaded.get(model.id)
+    try {
+      scene ??= (await loadGLTF('/content/' + model.id)).scene
+    } catch {
+      failed++
+      continue
+    }
+    if (run !== assets.run) return
+    assets.loaded.set(model.id, scene)
+    bytes += model.bytes
+    box.setFromObject(scene)
+    // this model on every parcel that falls to it
+    for (let p = m; p < parcels.length; p += wanted.length) {
+      const { i, span } = parcels[p]
+      const fit = fitToParcel(box.min, box.max, span * 0.8, Math.max(2, span * 1.5))
+      const inner = new THREE.Group().add(scene.clone(true))
+      inner.scale.setScalar(fit.scale)
+      inner.position.set(fit.x, fit.y, fit.z)
+      const holder = new THREE.Group().add(inner)
+      holder.position.copy(district.slotTop(i, top)).y += 0.01 // clear of the roof it stands on
+      game.scene.add(holder)
+      assets.placed.push(holder)
+    }
+  }
+  report()
+}
+
 // ---- wallet, ownership, names ---------------------------------------------------
 
 async function showAccount(account) {
@@ -271,11 +345,13 @@ button('Connect wallet', async () => {
 cycle('Crowd', 'crowd', count('crowd', GAME.crowd), [0, 200, 1000, 2000], setCrowd)
 cycle('Physics', 'balls', count('balls', 0), [0, 200, 1000], setBalls)
 cycle('Boxes', 'boxes', count('boxes', 0), [0, 20000, 100000], setBoxes)
+cycle('Assets', 'assets', count('assets', 0), [0, 10, 50, 200], setAssets)
 cycle('Renderer', 'gpu', firstRenderer, ['webgl', 'webgpu'], useRenderer)
 
 setBoxes(count('boxes', 0))
 await setCrowd(count('crowd', GAME.crowd))
 setBalls(count('balls', 0)).then(drawHud)
+setAssets(count('assets', 0)).then(drawHud)
 drawHud()
 
 // ---- loop -----------------------------------------------------------------------
