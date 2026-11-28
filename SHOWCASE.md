@@ -49,6 +49,10 @@ The show (`src/show.js`) does nothing a person could not do from the menu: each 
 
 The sky and weather (`src/weather.js`) are there all the time: **Weather** and **Hour of the day** are in the menu under Stress and world.
 
+## Music
+
+The soundtrack is an inscription: `music` in `src/config.js`, or `?music=<inscription id>` in the address. The chain says what it is. A sound file is played by the browser, looping; a MIDI file is played by the stack's WebAudio-TinySynth; anything else cannot be played, and the Figures in the menu say why. It starts at your first tap, because a browser only allows sound after one, and **Music** in the menu turns it off. While it plays, the show leaves the tune to it and adds only rain and thunder.
+
 ## The avatars
 
 **Minds** (`src/agents/brain.js`). Each avatar has its own traits (sociable, curious, calm), three interests, and a memory of up to 12 people and 16 places. A few times a second it weighs what it could do (wander, visit somewhere new, go up to someone, walk with a friend, rest) by what it is like, and picks. It writes its own lines from its interests, who it is talking to and where it has been. Talking about a shared interest raises its liking of someone; enough of that makes a friend it will walk with. A third avatar joining makes a group, up to four.

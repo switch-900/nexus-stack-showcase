@@ -130,7 +130,7 @@ const SCALES = {
  */
 export function createShow(world) {
   const w = world
-  const show = { running: false, act: -1, using: {} }
+  const show = { running: false, act: -1, using: {}, soundtrack: false }
   const colours = w.district.mesh.instanceColor.array.slice()
   w.restoreColours = () => {
     w.district.mesh.instanceColor.array.set(colours)
@@ -163,6 +163,8 @@ export function createShow(world) {
     let scale = SCALES.day
     const loop = new Tone.Loop((time) => {
       // a chord every two bars, and a line that walks the scale between
+      // with a soundtrack playing, the show keeps to rain and thunder and leaves the tune to it
+      if (show.soundtrack) return void step++
       if (step % 16 === 0) pad.triggerAttackRelease([scale.notes[0], scale.notes[2], scale.notes[4]], '1m', time, 0.35)
       if (step % 2 === 0 || scale === SCALES.storm) pluck.triggerAttackRelease(scale.notes[tune[(step >> 1) % tune.length] % scale.notes.length], '16n', time, 0.3)
       step++

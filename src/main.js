@@ -10,6 +10,7 @@
 //   glTF loader     the Alex avatar model, and BRC-420 models stood on parcels
 //   lil-gui         the controls
 //   GSAP, Tone.js, tooloud   the show: camera moves, music written as it plays, wind
+//   WebAudio-TinySynth       plays the music inscription if it is a MIDI file
 //   wallet, 0NS     Connect wallet, then your address and your .0ns names
 //
 // Scale: a 1x1 parcel is 100 m by 100 m, and avatars are person-sized.
@@ -33,6 +34,7 @@ import { createControls, lines } from './controls.js'
 import { createTouch } from './touch.js'
 import { createWeather } from './weather.js'
 import { createShow } from './show.js'
+import { createMusic } from './music.js'
 import { GAME } from './config.js'
 
 const params = new URLSearchParams(location.search)
@@ -64,6 +66,7 @@ const S = {
   speed: num('speed', 8) || 8,
   weather: ['clear', 'rain', 'storm', 'snow'].includes(params.get('weather')) ? params.get('weather') : 'clear',
   hour: Math.min(24, num('hour', 10)),
+  sound: params.get('sound') === 'off' ? 'off' : 'on',
   gpu: params.get('gpu') === 'webgpu' ? 'webgpu' : 'webgl',
 }
 const MOST = 500 // as far as the Avatars slider goes. Nothing else limits it: on Lumamesh each avatar holds real connections, and the browser decides how many it can keep
@@ -677,8 +680,19 @@ function drawActs() {
   })
 }
 drawActs()
-// a show that began by itself is silent until the first press anywhere
-addEventListener('pointerdown', () => show.unmute())
+// ---- music: an inscription, played as the soundtrack --------------------------------------------
+
+const musicId = /^[0-9a-f]{64}i\d+$/.test(params.get('music') || '') ? params.get('music') : GAME.music
+const music = createMusic({ id: musicId, loadSynth: libs.tinySynth })
+function setMusic() {
+  if (S.sound === 'on') music.play()
+  else music.pause()
+}
+// sound is only allowed after a press, so the first press anywhere starts it
+addEventListener('pointerdown', () => {
+  show.unmute()
+  if (S.sound === 'on') music.play()
+})
 setWeather()
 
 // ---- controls: lil-gui from chain, in a panel that drops down from Menu ----------------------
@@ -715,6 +729,7 @@ const controls = await createControls($('panel'), libs.lilGui, remember)
   world.choice('Renderer', S, 'gpu', ['webgl', 'webgpu'], useRenderer)
   world.choice('Your speed m/s', S, 'speed', [8, 40, 200])
   world.choice('Weather', S, 'weather', Object.keys(SKIES), setWeather)
+  world.choice('Music', S, 'sound', ['on', 'off'], setMusic)
   world.range('Hour of the day', S, 'hour', 0, 24, 0.5, setWeather)
   controls.folder('Wallet', false).action('Connect wallet', wallet)
 }
@@ -763,6 +778,7 @@ function frame(alpha, dt) {
   const began = performance.now()
   // the camera swings round you, or during the show round whatever the show is on:
   // left-right, up-down, and in and out
+  show.soundtrack = music.playing
   show.update(dt)
   view = show.running ? showCam : me
   const turn = input.orbit()
@@ -859,6 +875,7 @@ function frame(alpha, dt) {
       status.netNote && `${status.netNote} running on the simulated mesh`,
       found.unread && `${found.unread} avatar candidates could not be read from chain`,
       avatars.rig && `Alex has ${avatars.rig}`,
+      music.note,
       show.running && 'show: ' + Object.entries(show.using).map(([name, ok]) => `${name} ${ok ? 'loaded' : 'could not be read from chain'}`).join(' · '),
       // anything that would not load, with the loader's own reason, so a screenshot says what went wrong
       ...[...avatars.problems].slice(0, 3).map(([what, reason]) => `could not load ${what}: ${reason}`.slice(0, 150)),
