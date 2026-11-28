@@ -13,7 +13,7 @@ A Bitmap district at real scale (a 1x1 parcel is 100 m by 100 m, `parcelMetres` 
 | three.js, the engine, input | The district; every avatar a copy of one model | `three` |
 | Bitmap SDK | The district's layout; whether your wallet owns it | `bitmap-sdk` |
 | Lumamesh | Every avatar joins the room itself, with its own identity. Positions and conversations travel over it. Real people at the same link stand in the same room | `lumamesh` |
-| Rapier | The solid world: avatars and models block you and each other, balls bounce off everything | Rapier, through `loadRapier()` |
+| Rapier | The solid world: models you walk into and climb, avatars that block each other, balls that bounce off everyone and knock them back | Rapier, through `loadRapier()` |
 | glTF loader | The Alex avatar model; the 3D models among the parcel items | `gltf-draco`, `/content/<id>` |
 | lil-gui | The controls, in the panel under **Menu** | `lil-gui` |
 | GSAP, Tone.js, tooloud | **The show**: camera moves, music, wind | `gsap`, `tone`, `tooloud` |
@@ -22,7 +22,7 @@ A Bitmap district at real scale (a 1x1 parcel is 100 m by 100 m, `parcelMetres` 
 
 Every setting changes in place, without reloading the page, and is kept in the address so any state can be shared as a link:
 
-`?bitmap=840000` `?nick=alice` `?avatars=8` `?mind=1` `?social=0.6` `?talk=0.5` `?net=simulated` `?lab=<code>` `?crowd=1000` `?balls=500` `?boxes=20000` `?assets=50` `?speed=40` `?weather=storm` `?hour=18` `?show=1` `?gpu=webgpu`
+`?bitmap=840000` `?nick=alice` `?avatars=8` `?mind=1` `?social=0.6` `?talk=0.5` `?net=simulated` `?lab=<code>` `?crowd=1000` `?balls=500` `?boxes=20000` `?assets=auto` `?speed=40` `?weather=storm` `?hour=18` `?show=1` `?gpu=webgpu`
 
 ## The show
 
@@ -30,16 +30,18 @@ The show plays by itself when the page opens: eight acts, about two minutes, the
 
 | Act | What happens |
 |---|---|
-| The block | From high above, every parcel lights in the order its transaction was mined |
+| The block | The district's own parcels as moving art: a turning spiral, a globe, a rolling sea, then each parcel drawn back to its place (`src/art.js`) |
 | A day | The sun crosses the sky, night falls, the stars come out |
 | Storm | Cloud, 7,000 raindrops on the wind, lightning, and thunder that arrives later the further off it struck |
 | Snow | The wind drops and it snows |
 | The society | The camera goes to whichever avatar spoke last and stays with them |
 | The crowd | 2,000 more avatars |
-| Physics | A thousand balls into the solid world |
+| Physics | A thousand balls rain on the avatars and the crowd, bounce off them, are kicked away and knock people back |
 | The parcels | A flight from one parcel item to the next: models, images, videos, sound |
 
-The show (`src/show.js`) does nothing a person could not do from the menu: each act calls the same settings. Stopping it puts the weather, the parcel colours, the bots and the balls back as they were. It brings in three more libraries from chain, each on its own and each allowed to fail:
+The show (`src/show.js`) does nothing a person could not do from the menu: each act calls the same settings. Stopping it puts the weather, the parcels, the bots and the balls back as they were.
+
+**Explore**, the one button at the top left, leaves the show and puts you on the district as your avatar, with the joystick; the same button, now **▶ Show**, goes back. You walk at 40 m/s unless **Your speed** in the menu says otherwise (`speed` in `src/config.js`). It brings in three more libraries from chain, each on its own and each allowed to fail:
 
 | Library | Used for | Without it |
 |---|---|---|
@@ -80,7 +82,11 @@ The society has a room of its own, named with a code kept in the address (`?lab=
 
 **Moving and looking** (`src/touch.js`). A joystick, bottom left, walks you; a drag anywhere else swings the camera round you, left-right and up-down; two fingers or the mouse wheel zoom. Every way a touch can end lets go of it, so the camera and the stick cannot be left stuck.
 
-**Collisions.** Avatars and models are solid, through Rapier's character controller. Walking into someone makes both squash and hop, with a ring at the spot. The bots under **Stress and world** are not solid.
+**Collisions** (`src/solid.js`). Avatars are solid, through Rapier's character controller. Walking into someone makes both squash and hop, with a ring at the spot.
+
+**Walking into models.** A 3D model near you is solid in its own shape, triangle for triangle, not as a box. Its walls stop you; its floors and stairs carry you: a step up to 0.9 m is climbed, and walking off an edge is a drop. So a building can be walked into and its stairs climbed. Only models within 260 m of you or of the middle of the district are made solid, and one with more than 400,000 points is a box instead. Screens are boxes.
+
+**Balls** (**Physics balls** in the menu, or the show's Physics act) fall on the heads of you, the avatars and the bots near the camera. A ball that hits someone is kicked up and away, and whoever it hit hops and is knocked back a step. The 200 bots nearest the camera are lent bodies for this, so balls bounce off the crowd as well. A ball that comes to rest is dropped on someone again.
 
 ## Security
 
@@ -98,18 +104,18 @@ A BRC-420 deploy names a source inscription, which is the asset itself; a mint i
 
 | Item | On its parcel |
 |---|---|
-| 3D model | Stands on the parcel, scaled to a third of it, and is solid |
+| 3D model | Stands on the parcel, scaled to a third of it. You can walk into it and on it |
 | Image | A screen showing it, the same on both sides |
 | Video | A screen with its name. Stand on the parcel and it plays, with its sound |
 | Sound | A smaller sign with its name. Stand on the parcel and it plays |
 
-Only the items nearest you are loaded, two at a time, and the ones you leave behind are let go, so memory stays level however far you walk. **Parcel items near you** in the menu sets how many (`?assets=24`; 0 for none). During the show they load round whatever the show is looking at. The Figures say what is on the parcel you are standing on.
+Only the items nearest you are loaded, three at a time, and the ones you leave behind are let go. **Parcel items** in the menu sets how many parcels: **auto** (`?assets=auto`, the default) loads as many as the device draws smoothly, adding more while it holds 45 frames a second and dropping a fifth when it falls under 28; a number fixes it; **all** is every parcel in the district. An item is read from chain once however many parcels have it: the rest are copies that share its shapes and pictures. Images are held at 512 pixels across at most, so hundreds fit on a phone. During the show they load round whatever the show is looking at. The Figures say what is on the parcel you are standing on.
 
 One `<video>` element plays every parcel in turn. A phone that allows a page sound after a tap allows it to the element that was tapped for, so one element is surer than one per parcel; if a browser still refuses, the Figures say the parcel starts at your next tap, and it does.
 
 `src/brc420.js` keeps the other 828 sources from the BitmapIndexer's `brc420/deploys.json`, whose type is not known. They are read from chain in the background, a few at a time, for the avatars among them: a `<metaverse>` document that says it is an avatar becomes an avatar type. Nothing else from that list is drawn.
 
-The two lists are what make the build about 91 KB after brotli rather than 30 KB: each id is 32 bytes that cannot be compressed.
+The two lists are what make the build about 93 KB after brotli rather than 30 KB: each id is 32 bytes that cannot be compressed.
 
 ## Thousands of Alexes
 

@@ -10,22 +10,20 @@
 // Without GSAP the moves are eased by a few lines here; without Tone there is no
 // sound; without tooloud the wind is a sine wave. The show goes on either way.
 
+import { createParcelArt } from './art.js'
+
 const ACTS = [
   {
     name: 'The block',
-    note: 'every parcel is a transaction in block {bitmap}, lit in the order they were mined',
-    seconds: 14,
-    cam: (w) => ({ x: 0, z: 0, pitch: 1.05, far: w.span * 0.8 }), // high enough to take in the whole district
-    spin: 0.08,
+    note: 'the {parcels} parcels of block {bitmap} as moving art: a spiral, a globe, a sea, then each drawn back to its own place',
+    seconds: 24,
+    cam: (w) => ({ x: 0, z: 0, pitch: 0.5, far: w.span * 1.2 }), // far enough back to take in the whole district
+    spin: 0.12,
     sky: { time: 0.34, storm: 0, rain: 0, snow: 0 },
     scale: 'day',
-    enter: (w) => (w.wave = 0),
-    tick(w, t) {
-      // gold spreads through the parcels in transaction order, the whole block in ten seconds
-      const upTo = Math.min(w.layout.slots.length, Math.floor((t / 10) * w.layout.slots.length))
-      for (; w.wave < upTo; w.wave++) w.district.paint(w.wave, 0xffd54a)
-    },
-    leave: (w) => w.restoreColours(),
+    enter: (w) => w.art.begin(),
+    tick: (w, t) => w.art.draw(t),
+    leave: (w) => w.art.end(),
   },
   {
     name: 'A day',
@@ -85,9 +83,9 @@ const ACTS = [
   },
   {
     name: 'Physics',
-    note: 'a thousand balls, dropped into a solid world by Rapier',
+    note: 'a thousand balls rain on the avatars: they bounce off, are kicked away, and knock people back',
     seconds: 12,
-    cam: { x: 20, z: 20, pitch: 0.4, far: 34 },
+    cam: { x: 0, z: 0, pitch: 0.35, far: 26 },
     spin: 0.2,
     sky: { time: 0.72, storm: 0, rain: 0, snow: 0 },
     scale: 'day',
@@ -125,16 +123,31 @@ const SCALES = {
  *   show.update(dt)    // every frame
  *   show.stop()
  *
- * world = { cam, weather, district, layout, span (metres across), S, society(), models(), set: { population,
+ * world = { cam, weather, district, layout, span (metres across), S, society(), models(), stage(on), set: { population,
  *           crowd, balls }, caption(text), libs: { gsap, tone, tooloud }, facts() }
  */
 export function createShow(world) {
   const w = world
   const show = { running: false, act: -1, using: {}, soundtrack: false }
-  const colours = w.district.mesh.instanceColor.array.slice()
-  w.restoreColours = () => {
-    w.district.mesh.instanceColor.array.set(colours)
-    w.district.mesh.instanceColor.needsUpdate = true
+  // the opening piece: the district's own parcels, moved and put back (src/art.js)
+  const mesh = w.district.mesh
+  const piece = createParcelArt({ matrices: mesh.instanceMatrix.array, colours: mesh.instanceColor.array })
+  const redraw = () => ((mesh.instanceMatrix.needsUpdate = true), (mesh.instanceColor.needsUpdate = true))
+  w.art = {
+    begin() {
+      mesh.frustumCulled = false // its parcels are about to be anywhere
+      w.stage?.(false) // what stands on the parcels waits in the wings until they are home
+    },
+    draw(t) {
+      if (!piece.draw(t)) w.stage?.(true)
+      redraw()
+    },
+    end() {
+      piece.restore()
+      redraw()
+      mesh.frustumCulled = true
+      w.stage?.(true)
+    },
   }
   let gsap = null
   let music = null

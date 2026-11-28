@@ -379,13 +379,13 @@ export function createAvatars({ scene, loadGLTF, heightAt }) {
           group.add(body)
           motion = createMotion(THREE, body, base.rig)
         },
-        /** Stand it at a place, facing a way, moving at a speed. */
-        pose(x, z, heading, speed, dt, animate = true) {
+        /** Stand it at a place, facing a way, moving at a speed. `lift` is how far above the parcel its feet are. */
+        pose(x, z, heading, speed, dt, animate = true, lift = 0) {
           const k = Math.sin((Math.max(pop, 0) / 0.5) * Math.PI)
           pop -= dt
           // with no animation in the model, a walker bobs so that it does not glide
           const bob = !motion?.hasCycle && speed > 0.1 ? Math.abs(Math.sin(performance.now() / 110 + x)) * 0.07 : 0
-          group.position.set(x, heightAt(x, z) + 0.7 * k + bob, z)
+          group.position.set(x, heightAt(x, z) + lift + 0.7 * k + bob, z)
           group.scale.set(1 + 0.3 * k, 1 - 0.25 * k, 1 + 0.3 * k)
           group.rotation.y = heading
           if (animate) motion?.update(speed, dt)

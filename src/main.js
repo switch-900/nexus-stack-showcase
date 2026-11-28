@@ -64,8 +64,8 @@ const S = {
   crowd: Math.floor(num('crowd', 0)),
   balls: Math.floor(num('balls', 0)),
   boxes: Math.floor(num('boxes', 0)),
-  assets: Math.floor(num('assets', GAME.items)),
-  speed: num('speed', 8) || 8,
+  assets: ['auto', 'all'].includes(params.get('assets')) ? params.get('assets') : params.has('assets') ? Math.floor(num('assets', 0)) : GAME.items,
+  speed: num('speed', GAME.speed) || GAME.speed,
   weather: ['clear', 'rain', 'storm', 'snow'].includes(params.get('weather')) ? params.get('weather') : 'clear',
   hour: Math.min(24, num('hour', 10)),
   sound: params.get('sound') === 'off' ? 'off' : 'on',
@@ -188,8 +188,9 @@ status.net = 'avatars: reading the Alex model from chain'
 drawHud()
 await avatars.loadBase()
 
-const me = { x: 0, z: 0, heading: Math.PI / 4, pitch: 0.5, far: 10, speed: 0, body: null, avatar: avatars.add('me', { name: nick, kind: 0 }) }
+const me = { x: 0, z: 0, lift: 0, heading: Math.PI / 4, pitch: 0.5, far: 10, speed: 0, body: null, avatar: avatars.add('me', { name: nick, kind: 0 }) }
 me.avatar.mark(true)
+let view = me // what the camera is on: you, or the show's own point
 
 // Every avatar type in the registry is looked up on chain, in the background. Each one
 // found goes straight onto an avatar that was sharing its looks with others.
@@ -224,7 +225,6 @@ loadRapier()
     solid = createSolid(RAPIER, district)
     me.body = solid.character(me.x, me.z, 'me')
     for (const agent of society?.agents || []) agent.body = solid.character(agent.x, agent.z, agent.id)
-    for (const thing of items.things()) thing.unblock = block(thing.holder)
     status.physics = 'physics: solid (Rapier)'
     if (S.balls) setBalls(S.balls)
   })
@@ -319,6 +319,7 @@ async function connectSociety() {
   society.move = (agent, dx, dz) => {
     if (!agent.body) return { x: agent.x + dx, z: agent.z + dz }
     const at = agent.body.move(dx, dz)
+    agent.lift = at.y - district.heightAt(at.x, at.z) // on a model's floor or stair
     if (at.met) bump(at.x, at.z, avatars.list.get(agent.id), avatars.list.get(at.met))
     // stuck against something: think again about where to go
     agent.stuck = at.blocked ? (agent.stuck || 0) + 1 : 0
@@ -493,11 +494,39 @@ function crowdLook() {
 // ---- balls, boxes ------------------------------------------------------------------------------
 
 let balls = null
+/** Who the balls fall on: you, the avatars and the bots, whoever is near what the camera is on. */
+function ballTargets() {
+  const near = (p) => Math.abs(p.x - view.x) < 60 && Math.abs(p.z - view.z) < 60
+  const out = [me, ...(society?.agents || [])].filter(near)
+  if (crowd)
+    for (const peer of crowd.room.peers.values()) {
+      if (out.length >= 60) break
+      const s = peer.sample()
+      if (s && near(s)) out.push({ x: s.x, z: s.z })
+    }
+  return out.length ? out : [{ x: view.x, z: view.z }]
+}
 function setBalls(n) {
-  if (balls) (discard(balls.mesh), balls.remove())
+  if (balls) (discard(balls.mesh), balls.remove(), balls.ghosts.remove())
   balls = null
   if (!n || !solid) return
-  balls = { ...solid.balls(n, 20, 20), n, mesh: instanced(new THREE.SphereGeometry(0.45, 12, 8), 0x7fd18b, n) }
+  // 200 capsules are lent to the bots nearest the camera, so the balls bounce off the crowd too
+  balls = { ...solid.balls(n, ballTargets()), n, next: 0, clock: 0, ghosts: solid.ghosts(200), mesh: instanced(new THREE.SphereGeometry(0.45, 12, 8), 0x7fd18b, n) }
+}
+/** A ball that has come to rest, or rolled off, is dropped on someone again: it never stops raining. */
+function rainBalls(dt) {
+  if ((balls.clock += dt) < 0.25) return
+  balls.clock = 0
+  const targets = ballTargets()
+  for (let k = Math.ceil(balls.n / 40); k > 0; k--) {
+    const i = balls.next++ % balls.n
+    const body = balls.bodies[i]
+    const v = body.linvel()
+    const at = body.translation()
+    if (Math.hypot(v.x, v.y, v.z) > 0.6 && at.y > -5 && Math.abs(at.x - view.x) < 150 && Math.abs(at.z - view.z) < 150) continue
+    const on = targets[(i * 7 + balls.next) % targets.length]
+    balls.drop(i, on.x, on.z)
+  }
 }
 
 let boxes = null
@@ -530,10 +559,47 @@ const picture = new THREE.VideoTexture(media)
 picture.colorSpace = THREE.SRGBColorSpace
 const textures = new THREE.TextureLoader()
 
-/** Make a thing on a parcel solid: a box round it that avatars walk round. */
-function block(holder) {
+/**
+ * Make a thing on a parcel solid. A model is solid in its own shape, triangle for
+ * triangle, so you can walk into it, onto its floors and up its stairs. A screen, or a
+ * model too heavy for that, is a box that avatars walk round.
+ */
+function block(thing) {
+  const holder = thing.holder
+  if (thing.item.kind === 'model') {
+    holder.updateWorldMatrix(true, true)
+    const parts = []
+    let points = 0
+    holder.traverse((part) => part.isMesh && part.geometry?.attributes.position && (parts.push(part), (points += part.geometry.attributes.position.count)))
+    if (points && points < 400_000) {
+      const vertices = new Float32Array(points * 3)
+      const indices = []
+      let at = 0
+      for (const part of parts) {
+        const position = part.geometry.attributes.position
+        const index = part.geometry.index
+        for (let i = 0; i < position.count; i++) spot.fromBufferAttribute(position, i).applyMatrix4(part.matrixWorld).toArray(vertices, (at + i) * 3)
+        const corners = index ? index.count : position.count
+        for (let i = 0; i + 2 < corners; i += 3) indices.push(at + (index ? index.getX(i) : i), at + (index ? index.getX(i + 1) : i + 1), at + (index ? index.getX(i + 2) : i + 2))
+        at += position.count
+      }
+      try {
+        if (indices.length) return solid.mesh(vertices, new Uint32Array(indices))
+      } catch {} // a shape Rapier will not take is a box instead
+    }
+  }
   const box = new THREE.Box3().setFromObject(holder)
   return solid.obstacle((box.min.x + box.max.x) / 2, box.min.y, (box.min.z + box.max.z) / 2, (box.max.x - box.min.x) / 2, (box.max.y - box.min.y) / 2, (box.max.z - box.min.z) / 2)
+}
+/** Only what is near someone who walks needs to be solid: you, and the avatars round the middle. */
+function solidify() {
+  if (!solid) return
+  for (const thing of items.things()) {
+    const p = thing.position
+    const near = Math.hypot(p.x - me.x, p.z - me.z) < 260 || Math.hypot(p.x, p.z) < 260
+    if (near && !thing.unblock) thing.unblock = block(thing)
+    else if (!near && thing.unblock) (thing.unblock(), (thing.unblock = null))
+  }
 }
 /** A sign: a mark, a name and a line under it, drawn as text and nothing else. */
 function sign(mark, name, under, color) {
@@ -561,62 +627,109 @@ function screen(texture, wide, tall) {
   const behind = new THREE.Mesh(face.geometry, face.material)
   behind.position.set(0, 1 + tall / 2, -0.16)
   behind.rotation.y = Math.PI
-  const back = new THREE.Mesh(new THREE.BoxGeometry(wide + 0.6, tall + 0.6, 0.3), new THREE.MeshStandardMaterial({ color: 0x10141c, roughness: 0.6 }))
+  const back = new THREE.Mesh(new THREE.BoxGeometry(wide + 0.6, tall + 0.6, 0.3), casing)
   back.position.y = 1 + tall / 2
-  const leg = new THREE.Mesh(new THREE.BoxGeometry(0.5, 1, 0.3), back.material)
+  const leg = new THREE.Mesh(new THREE.BoxGeometry(0.5, 1, 0.3), casing)
   leg.position.y = 0.5
-  return { face, group: new THREE.Group().add(back, leg, face, behind) }
+  return { face, group: new THREE.Group().add(back, leg, face, behind), own: [face.geometry, face.material, back.geometry, leg.geometry] }
 }
-const DRAW = {
-  async model(item, span) {
-    const gltf = await loadGLTF('/content/' + item.id)
-    const box = new THREE.Box3().setFromObject(gltf.scene)
-    // a third of the parcel wide, so there is room to walk round it
-    const fit = fitToParcel(box.min, box.max, span * 0.3, span * 0.6)
-    gltf.scene.scale.setScalar(fit.scale)
-    gltf.scene.position.set(fit.x, fit.y, fit.z)
-    return { group: new THREE.Group().add(gltf.scene) }
+const casing = new THREE.MeshStandardMaterial({ color: 0x10141c, roughness: 0.6 })
+/** An image no bigger than a phone can hold hundreds of: 512 across at most. */
+function shrink(texture, most = 512) {
+  try {
+    const { width, height } = texture.image
+    if (width && Math.max(width, height) <= most) return texture
+    const k = width ? most / Math.max(width, height) : 1
+    const canvas = Object.assign(document.createElement('canvas'), { width: Math.round(width * k) || most, height: Math.round(height * k) || most })
+    canvas.getContext('2d').drawImage(texture.image, 0, 0, canvas.width, canvas.height)
+    texture.dispose()
+    return new THREE.CanvasTexture(canvas)
+  } catch {
+    return texture // an image a canvas will not take is shown as it is
+  }
+}
+/** Everything a model or a screen holds on the graphics card, given back. */
+function scrap(object) {
+  object.traverse((part) => {
+    part.geometry?.dispose()
+    for (const material of [part.material].flat().filter(Boolean)) {
+      for (const value of Object.values(material)) if (value?.isTexture) value.dispose()
+      material.dispose()
+    }
+  })
+}
+// An item is read from chain once however many parcels have it: READ makes the one
+// original, STAND makes what stands on a parcel from it (a copy that shares its shapes
+// and pictures), and the original is given back when no parcel near you has it any more.
+const READ = {
+  async model(item) {
+    const { scene } = await loadGLTF('/content/' + item.id)
+    return { scene, box: new THREE.Box3().setFromObject(scene), free: () => scrap(scene) }
   },
-  async image(item, span) {
-    const texture = await textures.loadAsync('/content/' + item.id)
+  async image(item) {
+    const texture = shrink(await textures.loadAsync('/content/' + item.id))
     texture.colorSpace = THREE.SRGBColorSpace
-    const { width = 1, height = 1 } = texture.image || {}
-    const shape = Math.max(0.3, Math.min(3, (width || 1) / (height || 1))) // an SVG may not say its size
-    const tall = Math.min(span * 0.22, (span * 0.3) / shape)
-    return screen(texture, tall * shape, tall)
+    const { width, height } = texture.image
+    return { texture, shape: Math.max(0.3, Math.min(3, (width || 1) / (height || 1))), free: () => texture.dispose() }
   },
-  async video(item, span) {
-    return screen(sign('▶', item.name, 'video · stand on this parcel to play it', '#3a1d5c'), span * 0.3, span * 0.3 * (9 / 16))
+  async video(item) {
+    const texture = sign('▶', item.name, 'video · stand on this parcel to play it', '#3a1d5c')
+    return { texture, free: () => texture.dispose() }
   },
-  async audio(item, span) {
-    return screen(sign('♪', item.name, 'sound · stand on this parcel to hear it', '#12463f'), span * 0.2, span * 0.2 * (9 / 16))
+  async audio(item) {
+    const texture = sign('♪', item.name, 'sound · stand on this parcel to hear it', '#12463f')
+    return { texture, free: () => texture.dispose() }
   },
 }
+const STAND = {
+  model(original, span) {
+    // a third of the parcel wide, so there is room to walk round it
+    const fit = fitToParcel(original.box.min, original.box.max, span * 0.3, span * 0.6)
+    const sized = new THREE.Group().add(original.scene.clone())
+    sized.scale.setScalar(fit.scale)
+    sized.position.set(fit.x, fit.y, fit.z)
+    return { group: new THREE.Group().add(sized), own: [] }
+  },
+  image(original, span) {
+    const tall = Math.min(span * 0.22, (span * 0.3) / original.shape)
+    return screen(original.texture, tall * original.shape, tall)
+  },
+  video: (original, span) => screen(original.texture, span * 0.3, span * 0.3 * (9 / 16)),
+  audio: (original, span) => screen(original.texture, span * 0.2, span * 0.2 * (9 / 16)),
+}
+const originals = new Map() // item id -> { ready, uses }
+const itemsRoot = new THREE.Group() // everything standing on parcels, so the show can clear the stage
+root.add(itemsRoot)
 /** Put an item on its parcel. What comes back knows how to take itself away again. */
 async function drawItem(item, i) {
+  let held = originals.get(item.id)
+  if (!held) originals.set(item.id, (held = { ready: READ[item.kind](item), uses: 0 }))
+  held.uses++
+  const release = () => {
+    if (--held.uses > 0 || originals.get(item.id) !== held) return
+    originals.delete(item.id)
+    held.ready.then((original) => original.free(), () => {})
+  }
+  const original = await held.ready.catch((err) => {
+    release()
+    throw err
+  })
   const span = layout.slots[i].size * district.cell
-  const made = await DRAW[item.kind](item, span)
+  const made = STAND[item.kind](original, span)
   const holder = new THREE.Group().add(made.group)
   holder.position.copy(district.slotTop(i, new THREE.Vector3())).y += 0.01 // clear of the roof it stands on
   // a screen is turned to the middle of the district, square to its parcel so the box round it is thin
   if (made.face) holder.rotation.y = Math.round(Math.atan2(-holder.position.x, -holder.position.z) / (Math.PI / 2)) * (Math.PI / 2)
-  root.add(holder)
+  itemsRoot.add(holder)
   const place = { id: `item-${i}`, name: `the ${item.name.slice(0, 30)} on parcel ${layout.slots[i].parcelNumber}`, x: holder.position.x + span * 0.2, z: holder.position.z }
   places.push(place) // somewhere for avatars to discover, beside it
-  const thing = { item, parcel: i, holder, position: holder.position, face: made.face, sign: made.face?.material.map, unblock: null }
-  if (solid) thing.unblock = block(holder)
+  const thing = { item, parcel: i, holder, position: holder.position, face: made.face, sign: original.texture, unblock: null }
   thing.remove = () => {
-    root.remove(holder)
+    itemsRoot.remove(holder)
     thing.unblock?.()
     places.splice(places.indexOf(place), 1)
-    holder.traverse((part) => {
-      part.geometry?.dispose()
-      for (const material of [part.material].flat().filter(Boolean)) {
-        for (const value of Object.values(material)) if (value?.isTexture && value !== picture) value.dispose()
-        material.dispose()
-      }
-    })
-    thing.sign?.dispose()
+    for (const mine of made.own) mine.dispose()
+    release()
   }
   return thing
 }
@@ -625,13 +738,23 @@ const items = createParcelItems({
   mixed: mixItems(ITEMS, [musicId]),
   start: district.slotAt(me.x, me.z),
   load: drawItem,
+  atOnce: 3,
 })
+// "auto" loads as many as this device draws smoothly: more while frames come fast, fewer when they do not
+const auto = { n: 48, hold: 0 }
+const itemLimit = () => (S.assets === 'auto' ? Math.round(auto.n) : S.assets === 'all' ? layout.slots.length : Number(S.assets) || 0)
+function paceItems(fps) {
+  if (S.assets !== 'auto' || !itemsRoot.visible) return
+  const now = performance.now()
+  if (fps < 28) (auto.n = Math.max(24, auto.n * 0.8)), (auto.hold = now + 20_000)
+  else if (fps >= 45 && now > auto.hold && !items.loading) auto.n = Math.min(layout.slots.length, auto.n * 1.2 + 8)
+}
 const lookups = { started: false, tally: null }
 function showItems() {
   const t = lookups.tally
   const here = items.itemOf(district.slotAt(me.x, me.z))
   status.assets =
-    `parcel items: ${items.loaded} loaded round ${show?.running ? 'the show' : 'you'}, ${(items.bytes / 1e6).toFixed(1)} MB` +
+    `parcel items: ${items.loaded} of ${layout.slots.length} parcels loaded round ${show?.running ? 'the show' : 'you'}${S.assets === 'auto' ? ' (as many as draw smoothly)' : ''}, ${originals.size} different, ${(items.bytes / 1e6).toFixed(1)} MB` +
     (items.loading ? ` · ${items.loading} loading` : '') +
     (items.failed ? ` · ${items.failed} would not load` : '') +
     (here ? ` · you are on parcel ${layout.slots[district.slotAt(me.x, me.z)].parcelNumber}: ${here.kind} "${here.name}"` : '') +
@@ -639,11 +762,11 @@ function showItems() {
 }
 /** Keep the nearest parcels' items loaded: round you, or round what the show is looking at. */
 function nearItems() {
-  items.near(view.x, view.z, S.assets)
+  items.near(view.x, view.z, itemLimit())
   showItems()
 }
 function setAssets() {
-  if (S.assets && !lookups.started) {
+  if (itemLimit() && !lookups.started) {
     lookups.started = true
     discoverModels(BRC420_SOURCES, {
       onAvatar: (found) => addType({ key: 1000 + found.index, name: found.name || 'Avatar', source: found.source, model: found.model, textures: found.textures }),
@@ -684,7 +807,6 @@ async function wallet() {
 // ---- the show: one button, and everything happens ---------------------------------------------
 
 const showCam = { x: 0, z: 0, heading: 0, pitch: 0.5, far: 10 }
-let view = me // what the camera is on: you, or the show's own point
 const show = createShow({
   cam: showCam,
   weather,
@@ -694,10 +816,11 @@ const show = createShow({
   S,
   society: () => society,
   models: () => items.things(),
+  stage: (on) => (itemsRoot.visible = on),
   set: { population: setPopulation, crowd: setCrowd, balls: setBalls },
   libs: { gsap: libs.gsap, tone: libs.tone, tooloud: libs.tooloud },
   caption: (text) => (($('caption').textContent = text), ($('caption').hidden = !text)),
-  facts: () => ({ bitmap: bitmapNumber, drops: '7,000', crowd: '2,000', net: S.net === 'simulated' ? 'the simulated mesh' : 'Lumamesh' }),
+  facts: () => ({ bitmap: bitmapNumber, parcels: layout.slots.length.toLocaleString('en'), drops: '7,000', crowd: '2,000', net: S.net === 'simulated' ? 'the simulated mesh' : 'Lumamesh' }),
 })
 function playShow(at) {
   if (!show.running) {
@@ -731,11 +854,14 @@ $('acts').append(
 )
 function drawActs() {
   $('play').textContent = show.running ? '■  Stop the show' : '▶  Play the show'
+  $('explore').textContent = show.running ? 'Explore' : '▶ Show'
   ;[...$('acts').querySelectorAll('.act')].forEach((row, i) => {
     row.classList.toggle('on', i === show.act)
     row.style.setProperty('--done', i === show.act ? Math.round(show.progress() * 100) + '%' : '0%')
   })
 }
+// one button, always on screen: leave the show and walk the district as your avatar, or go back to the show
+$('explore').onclick = () => (show.running ? (stopShow(), openMenu(false)) : playShow())
 drawActs()
 // ---- music: an inscription, played as the soundtrack --------------------------------------------
 
@@ -796,9 +922,9 @@ const controls = await createControls($('panel'), libs.lilGui, remember)
   world.choice('Bots', S, 'crowd', [0, 200, 1000, 2000, 5000], setCrowd)
   world.choice('Physics balls', S, 'balls', [0, 200, 1000], setBalls)
   world.choice('Boxes', S, 'boxes', [0, 20000, 100000], setBoxes)
-  world.choice('Parcel items near you', S, 'assets', [0, 12, 24, 60, 150], setAssets)
+  world.choice('Parcel items', S, 'assets', ['auto', 0, 24, 100, 400, 'all'], setAssets)
   world.choice('Renderer', S, 'gpu', ['webgl', 'webgpu'], useRenderer)
-  world.choice('Your speed m/s', S, 'speed', [8, 40, 200])
+  world.choice('Your speed m/s', S, 'speed', [8, 40, 200], () => (S.speed = Number(S.speed)))
   world.choice('Weather', S, 'weather', Object.keys(SKIES), setWeather)
   world.choice('Sound', S, 'sound', ['on', 'off'], setMusic)
   world.range('Hour of the day', S, 'hour', 0, 24, 0.5, setWeather)
@@ -822,24 +948,41 @@ let drawn = { calls: 0, triangles: 0 }
 // fixed 60 times a second: movement and the society's thinking go here
 function update(dt) {
   if (!ready) return
+  // anyone a ball has just hit is carried back a step, through the same solid world they walk in
+  for (const who of [me, ...(society?.agents || [])]) {
+    if (!who.shove) continue
+    const at = who.body ? who.body.move(who.shove.x * dt, who.shove.z * dt) : { x: who.x + who.shove.x * dt, z: who.z + who.shove.z * dt }
+    if (who.body) who.lift = at.y - district.heightAt(at.x, at.z)
+    who.x = at.x
+    who.z = at.z
+    who.shove.x *= 0.88
+    who.shove.z *= 0.88
+    if (Math.hypot(who.shove.x, who.shove.z) < 0.2) who.shove = null
+  }
   const { x, y } = input.move
   const dx = (x * Math.cos(me.heading) - y * Math.sin(me.heading)) * S.speed * dt
   const dz = -(x * Math.sin(me.heading) + y * Math.cos(me.heading)) * S.speed * dt
   me.speed = Math.hypot(dx, dz) / dt
   if (me.body) {
     const at = me.body.move(dx, dz)
+    me.lift = at.y - district.heightAt(at.x, at.z) // on a model's floor or stair
     me.x = at.x
     me.z = at.z
     if (at.met) bump(at.x, at.z, me.avatar, avatars.list.get(at.met))
   } else (me.x += dx), (me.z += dz)
-  const state = { x: me.x, y: district.heightAt(me.x, me.z), z: me.z, h: Math.round((me.heading + Math.PI) * 100) / 100 }
+  const state = { x: me.x, y: district.heightAt(me.x, me.z) + me.lift, z: me.z, h: Math.round((me.heading + Math.PI) * 100) / 100 }
   room?.setState(state)
   labRoom?.setState(state)
   crowd?.room.setState(state)
   society?.tick(dt)
-  solid?.step((tag) => {
+  if (balls) rainBalls(dt)
+  solid?.step((tag, push) => {
+    // a bot: it squashes and hops. You or an avatar: a hop, a ring, and knocked back a step
+    if (typeof tag === 'number') return void (crowd && crowd.pop[tag] <= 0 && ((crowd.pop[tag] = 0.5), bumps++))
     const hit = tag === 'me' ? me : society?.agents.find((a) => a.id === tag)
-    if (hit) bump(hit.x, hit.z, avatars.list.get(tag))
+    if (!hit) return
+    bump(hit.x, hit.z, avatars.list.get(tag))
+    hit.shove = { x: push.x * 5, z: push.z * 5 }
   })
 }
 
@@ -856,12 +999,12 @@ function frame(alpha, dt) {
   view.heading -= turn.dx * 0.006
   view.pitch = Math.max(0.06, Math.min(1.45, view.pitch + turn.dy * 0.005))
   view.far = Math.max(2.5, Math.min(show.running ? 30000 : 150, view.far * turn.zoom))
-  const y = district.heightAt(view.x, view.z) + 1.4
+  const y = district.heightAt(view.x, view.z) + (view === me ? me.lift : 0) + 1.4
   const flat = Math.cos(view.pitch) * view.far
   game.camera.position.set(view.x + Math.sin(view.heading) * flat, y + Math.sin(view.pitch) * view.far, view.z + Math.cos(view.heading) * flat)
   game.camera.lookAt(view.x, y, view.z)
   weather.update(dt, view)
-  me.avatar.pose(me.x, me.z, me.heading + Math.PI, me.speed, dt)
+  me.avatar.pose(me.x, me.z, me.heading + Math.PI, me.speed, dt, true, me.lift)
 
   if (room) {
     drawPeers(room, dt)
@@ -871,13 +1014,14 @@ function frame(alpha, dt) {
   if (society) {
     // this page's own avatars are drawn where they are; anyone else in the room, where the network says
     const mine = new Set(society.agents.map((a) => a.id))
-    for (const agent of society.agents) avatars.list.get(agent.id)?.pose(agent.x, agent.z, agent.heading, society.running ? agent.speed : 0, dt, near(agent.x, agent.z))
+    for (const agent of society.agents) avatars.list.get(agent.id)?.pose(agent.x, agent.z, agent.heading, society.running ? agent.speed : 0, dt, near(agent.x, agent.z), agent.lift || 0)
     drawPeers(labRoom, dt, mine)
     for (const avatar of avatars.list.values()) if (avatar.room === labRoom && !labRoom.peers.has(avatar.peer)) avatar.remove()
   }
 
   if (crowd) {
     let i = 0
+    let lent = 0
     crowd.look?.begin()
     for (const peer of crowd.room.peers.values()) {
       const s = peer.sample()
@@ -887,6 +1031,8 @@ function frame(alpha, dt) {
         continue
       }
       const ground = district.heightAt(s.x, s.z)
+      // near the camera while balls are about, it is lent a body for them to bounce off
+      if (balls && lent < balls.ghosts.n && Math.abs(s.x - view.x) < 45 && Math.abs(s.z - view.z) < 45) balls.ghosts.put(lent++, i, s.x, s.z)
       // it faces the way it last moved
       const o = i * 3
       const stepped = Math.hypot(s.x - crowd.was[o], s.z - crowd.was[o + 1])
@@ -900,6 +1046,7 @@ function frame(alpha, dt) {
       else crowd.mesh.setMatrixAt(i++, matrix.makeScale(1 + 0.45 * k, 1 - 0.35 * k, 1 + 0.45 * k).setPosition(s.x, ground + 0.7 * k, s.z))
     }
     crowd.look?.end()
+    balls?.ghosts.used(lent)
     crowd.mesh.instanceMatrix.needsUpdate = true
   }
   if (balls) {
@@ -931,6 +1078,7 @@ function frame(alpha, dt) {
     drawInspector()
     // the items round where the camera is; and the sound of the parcel you yourself stand on
     nearItems()
+    solidify()
     const under = show.running ? undefined : items.on(district.slotAt(me.x, me.z))
     sound.stand(under?.item)
     showPicture()
@@ -940,6 +1088,7 @@ function frame(alpha, dt) {
   if (now - since < 1000) return
   const secs = (now - since) / 1000
   // drawing and network are measured apart: frames and frame time here, messages and thinking time below
+  paceItems(frames / secs)
   status.perf = ` · ${Math.round(frames / secs)} fps · ${drawn.calls} draws · ${short(drawn.triangles)} triangles · code ${(frameMs / frames).toFixed(1)} ms`
   if (society) {
     const t = society.traffic
@@ -973,14 +1122,16 @@ function frame(alpha, dt) {
 }
 
 // a handle for the browser console: NEXUS_LAB.society.agents, NEXUS_LAB.select(agent),
-// NEXUS_LAB.items.itemOf(parcel index), NEXUS_LAB.go(x, z) to stand somewhere at once
+// NEXUS_LAB.items.itemOf(parcel index), NEXUS_LAB.go(x, z, heading) to stand somewhere at once
 globalThis.NEXUS_LAB = {
   items,
   district,
-  go(x, z) {
+  go(x, z, heading = me.heading) {
     me.x = x
     me.z = z
+    me.heading = heading
     me.body?.place(x, z)
+    me.lift = 0
   },
   get society() {
     return society
@@ -988,7 +1139,7 @@ globalThis.NEXUS_LAB = {
   select,
   /** Where you are and how the camera sits. */
   get view() {
-    return { x: me.x, z: me.z, yaw: me.heading, pitch: me.pitch, far: me.far }
+    return { x: me.x, z: me.z, lift: me.lift, yaw: me.heading, pitch: me.pitch, far: me.far }
   },
 }
 

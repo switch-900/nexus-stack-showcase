@@ -8,6 +8,7 @@
 html,body{margin:0;height:100%;overflow:hidden;background:#05070d;color:#e8ecf4;font:13px/1.4 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;touch-action:none;-webkit-user-select:none;user-select:none}
 #app{position:fixed;inset:0}
 button{font:inherit;color:inherit}
+#explore{position:fixed;left:12px;top:10px;background:#f7931a;color:#14100a;font-weight:600;border:0;border-radius:999px;padding:9px 18px}
 #menu{position:fixed;right:12px;top:10px;background:#0b1020cc;border:1px solid #ffffff2e;border-radius:999px;padding:9px 16px;backdrop-filter:blur(8px)}
 #drawer{position:fixed;right:12px;top:58px;width:min(340px,calc(100vw - 24px));max-height:calc(100vh - 74px);overflow:hidden auto;z-index:2;touch-action:pan-y;background:#0b1020e8;border:1px solid #ffffff24;border-radius:16px;padding:12px;box-sizing:border-box;backdrop-filter:blur(10px);box-shadow:0 12px 40px #0009}
 #drawer *{box-sizing:border-box;max-width:100%}
@@ -49,6 +50,7 @@ body.show #stick,body.show #nexus-inscribe{display:none!important}
 <body>
 <div id="app"></div>
 <button id="menu">Menu ▾</button>
+<button id="explore">Explore</button>
 <div id="drawer" hidden>
 <div id="inspect" hidden></div>
 <h2>The show</h2>
