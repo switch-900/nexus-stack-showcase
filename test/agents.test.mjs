@@ -187,39 +187,52 @@ test('a network that gives the whole page one identity is reported, not worked a
   assert.equal(society.agents.length, 1)
 })
 
-test('an avatar type is accepted only if its content names the exact Alex model, read as text', async () => {
-  const { findAvatarTypes } = await import('../src/agents/avatars.js')
-  const { ALEX_MODEL } = await import('../src/agents/registry.js')
-  const skin = 'ab'.repeat(32) + 'i0'
-  const other = 'cd'.repeat(32) + 'i0'
-  const chain = {
-    good: { info: { content_type: 'text/html;charset=utf-8', content_length: 900 }, body: `<script>load("/content/${ALEX_MODEL}", ["/content/${other}", "/content/${skin}"])</script>` },
-    plain: { info: { content_type: 'application/json', content_length: 200 }, body: JSON.stringify({ src: ALEX_MODEL }) },
-    wrongModel: { info: { content_type: 'text/html', content_length: 900 }, body: `<script>load("/content/${other}")</script>` },
-    image: { info: { content_type: 'image/png', content_length: 900 }, body: '' },
-    huge: { info: { content_type: 'text/html', content_length: 5_000_000 }, body: ALEX_MODEL },
-    [skin]: { info: { content_type: 'image/webp', content_length: 5000 } },
-    [other]: { info: { content_type: 'model/gltf-binary', content_length: 5000 } },
-  }
-  const texts = []
-  const found = await findAvatarTypes(
-    ['good', 'plain', 'wrongModel', 'image', 'huge', 'missing'].map((id) => ['name ' + id, id]),
-    {
-      wait: 0,
-      read: async (id) => (chain[id] ? chain[id].info : Promise.reject(new Error('ord 404'))),
-      text: async (id) => (texts.push(id), chain[id].body),
-    },
-  )
-  assert.deepEqual(found.types, [
-    { name: 'name good', source: 'good', skin },
-    { name: 'name plain', source: 'plain', skin: null },
-  ])
-  assert.equal(found.rejected, 3)
-  assert.equal(found.unread, 1)
-  assert.equal(found.next, 6)
-  assert.deepEqual(texts, ['good', 'plain', 'wrongModel'], 'an image or an oversized source is never fetched')
+test('a BRC-420 avatar document is read as text: its model, and its textures in order', async () => {
+  const { parseMetaverse } = await import('../src/agents/avatars.js')
+  const id = (c) => c.repeat(64) + 'i0'
+  const doc = `<metaverse p="brc-420" src="/content/${id('a')}" srctype="glb" name="NAME_TEST">
+    <materialdata>
+      <texture src="/content/${id('b')}" srctype="png" propname="diffuseMap, opacityMap"></texture>
+      <texture src="/content/${id('c')}" srctype="png" propname="diffuseMap"></texture>
+    </materialdata>
+    <metaversepreview><previewhtml src="./"></previewhtml></metaversepreview>
+    <script src="/content/${id('d')}" async></script>
+    <bitmap-explorer category="owner" type="3d avatar" usable="0"></bitmap-explorer>
+  </metaverse>`
+  assert.deepEqual(parseMetaverse(doc), {
+    name: 'NAME_TEST',
+    model: id('a'),
+    textures: [
+      { id: id('b'), props: 'diffusemap, opacitymap' },
+      { id: id('c'), props: 'diffusemap' },
+    ],
+    use: '3d avatar',
+  })
+  // the viewer script is never among what is loaded
+  assert.ok(!JSON.stringify(parseMetaverse(doc)).includes(id('d')))
+  for (const not of [null, 42, '', '<html><body>hello</body></html>', `<metaverse p="brc-420" src="/content/${id('a')}" srctype="html">`, `<metaverse p="other" src="/content/${id('a')}" srctype="glb">`, '<metaverse p="brc-420" src="/content/nothing" srctype="glb">'])
+    assert.equal(parseMetaverse(not), null)
+})
 
-  const part = await findAvatarTypes([['a', 'good'], ['b', 'plain'], ['c', 'good']], { wait: 0, max: 1, read: async (id) => chain[id].info, text: async (id) => chain[id].body })
-  assert.equal(part.types.length, 1)
-  assert.equal(part.next, 1, 'and it can carry on from where it stopped')
+test('every candidate is looked up, and each real avatar document is reported as a type', async () => {
+  const { discoverTypes } = await import('../src/agents/avatars.js')
+  const id = (c) => c.repeat(64) + 'i0'
+  const docs = {
+    one: `<metaverse p="brc-420" src="/content/${id('a')}" srctype="glb"><texture src="/content/${id('b')}" propname="diffuseMap"></metaverse>`,
+    two: `<metaverse p="brc-420" src="/content/${id('e')}" srctype="glb"></metaverse>`, // a model of its own
+    page: '<html>just a page</html>',
+    image: null, // not a document at all
+  }
+  const types = []
+  const progress = []
+  const tally = await discoverTypes(
+    ['one', 'page', 'image', 'gone', 'two'].map((s) => ['name ' + s, s]),
+    { wait: 0, read: async (s) => (s in docs ? docs[s] : Promise.reject(new Error('ord 404'))), onType: (type) => types.push(type), onProgress: (p) => progress.push(p.checked) },
+  )
+  assert.deepEqual(tally, { checked: 5, found: 2, rejected: 2, unread: 1, total: 5 })
+  assert.deepEqual(progress, [1, 2, 3, 4, 5])
+  assert.deepEqual(types, [
+    { key: 1, name: 'name one', source: 'one', model: id('a'), textures: [{ id: id('b'), props: 'diffusemap' }] },
+    { key: 5, name: 'name two', source: 'two', model: id('e'), textures: [] },
+  ])
 })

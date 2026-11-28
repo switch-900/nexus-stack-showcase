@@ -20,15 +20,16 @@
 // runs them (src/agents/) imports none of that.
 
 import * as THREE from 'three'
-import { createEngine, createInput, loadDistrict, buildDistrict, joinRoom, loadRapier, loadGLTF, ownsBitmap, connectWallet, onAccount, myNames, libs } from './stack/index.js'
+import { createEngine, loadDistrict, buildDistrict, joinRoom, loadRapier, loadGLTF, ownsBitmap, connectWallet, onAccount, myNames, libs } from './stack/index.js'
 import { BRC420_SOURCES, findModels, fitToParcel } from './brc420.js'
 import { createSimMesh } from './sim/mesh.js'
 import { addBots } from './sim/bots.js'
 import { createSolid } from './solid.js'
 import { createSociety } from './agents/society.js'
-import { createAvatars, findAvatarTypes } from './agents/avatars.js'
+import { createAvatars, discoverTypes } from './agents/avatars.js'
 import { AVATAR_CANDIDATES } from './agents/registry.js'
 import { createControls, lines } from './controls.js'
+import { createTouch } from './touch.js'
 import { GAME } from './config.js'
 
 const params = new URLSearchParams(location.search)
@@ -103,7 +104,7 @@ async function useRenderer(kind) {
   game.camera.near = 0.5
   game.camera.far = 60000
   game.camera.updateProjectionMatrix()
-  input = createInput(game.renderer.domElement)
+  input = createTouch(game.renderer.domElement, $('stick'))
   game.renderer.domElement.addEventListener('pointerdown', (e) => (press = { x: e.clientX, y: e.clientY, at: performance.now() }))
   game.renderer.domElement.addEventListener('pointerup', pick)
   game.add(loop)
@@ -165,8 +166,28 @@ status.net = 'avatars: reading the Alex model from chain'
 drawHud()
 await avatars.loadBase()
 
-const me = { x: 0, z: 0, heading: Math.PI / 4, speed: 0, body: null, avatar: avatars.add('me', { name: nick, kind: 0 }) }
+const me = { x: 0, z: 0, heading: Math.PI / 4, pitch: 0.5, far: 10, speed: 0, body: null, avatar: avatars.add('me', { name: nick, kind: 0 }) }
 me.avatar.mark(true)
+
+// Every avatar type in the registry is looked up on chain, in the background. Each one
+// found goes straight onto an avatar that was sharing its looks with others.
+const found = { checked: 0, found: 0, rejected: 0, unread: 0, total: AVATAR_CANDIDATES.length }
+const wearers = (key) => (society?.agents || []).filter((agent) => agent.kind === key)
+/** The type fewest avatars are wearing, so that the district shows as many as it can. */
+const rarest = () => [...avatars.types.keys()].sort((p, q) => wearers(p).length - wearers(q).length || p - q)[0]
+discoverTypes(AVATAR_CANDIDATES, {
+  onProgress: (tally) => Object.assign(found, tally),
+  onType(type) {
+    avatars.types.set(type.key, type)
+    // whoever shares their looks with the most others changes into the new type
+    const crowded = [...avatars.types.keys()].map(wearers).sort((p, q) => q.length - p.length)[0]
+    if (crowded?.length > 1) dress(crowded[crowded.length - 1], type.key)
+  },
+})
+function dress(agent, key) {
+  agent.kind = key // sent with its state, so other people's pages dress it the same
+  avatars.list.get(agent.id)?.wear(key)
+}
 
 // ---- the solid world: Rapier, read from chain in the background --------------------
 
@@ -233,6 +254,7 @@ function drawPeers(from, dt, mine) {
     const avatar = avatars.list.get(id) || avatars.add(id, { name: peer.nick, kind: Number.isInteger(s.k) ? s.k : 0 })
     avatar.room = from
     avatar.peer = peer.id
+    if (Number.isInteger(s.k) && s.k !== avatar.kind && avatars.types.has(s.k)) avatar.wear(s.k)
     avatar.pose(s.x, s.z, s.h || 0, 1, dt, near(s.x, s.z))
     if (Math.hypot(s.x - me.x, s.z - me.z) < 0.6) bump(s.x, s.z, avatar, me.avatar)
   }
@@ -313,7 +335,7 @@ function setPopulation(n) {
     for (let i = have; i < n; i++) {
       status.net = `network: avatar ${i + 1} of ${n} is joining ${S.net === 'simulated' ? 'the simulated mesh' : 'Lumamesh'}`
       drawHud()
-      const [agent] = await society.spawn([{ kind: i % avatars.types.length }])
+      const [agent] = await society.spawn([{ kind: rarest() }])
       avatars.add(agent.id, { name: agent.name, kind: agent.kind })
       if (solid) agent.body = solid.character(agent.x, agent.z, agent.id)
     }
@@ -337,17 +359,15 @@ async function stopSociety() {
   status.net = 'network: the society is stopped. Every avatar has left the room.'
 }
 
-/** Check more of the registry's candidates against the chain, and spawn one avatar of each type found. */
-let checkedTo = 0
+/** One avatar of every type found so far, as many as one page can run. */
 async function spawnAllTypes() {
-  status.net = `avatars: checking candidates ${checkedTo + 1} to ${Math.min(checkedTo + 16, AVATAR_CANDIDATES.length)} of ${AVATAR_CANDIDATES.length} against the chain`
-  drawHud()
-  const found = await findAvatarTypes(AVATAR_CANDIDATES, { from: checkedTo })
-  // candidates that could not be read are asked again next time
-  if (found.unread < found.next - checkedTo) checkedTo = found.next
-  avatars.types.push(...found.types)
-  status.types = `${avatars.types.length} avatar type${avatars.types.length === 1 ? '' : 's'} confirmed on chain (${checkedTo} of ${AVATAR_CANDIDATES.length} candidates checked` + (found.unread ? `, ${found.unread} could not be read from chain` : '') + ')'
-  await setPopulation(Math.max(S.avatars, Math.min(avatars.types.length, MOST[S.net])))
+  await setPopulation(Math.min(Math.max(S.avatars, avatars.types.size), MOST[S.net]))
+  const spare = [...avatars.types.keys()].filter((key) => !wearers(key).length)
+  for (const key of spare) {
+    const crowded = [...avatars.types.keys()].map(wearers).sort((p, q) => q.length - p.length)[0]
+    if (!crowded || crowded.length < 2) break
+    dress(crowded[crowded.length - 1], key)
+  }
 }
 
 // ---- looking into one avatar's mind -------------------------------------------------------
@@ -380,7 +400,7 @@ function drawInspector() {
   const pct = (v) => Math.round(v * 100) + '%'
   const friends = a.friends().map((id) => a.memory.get(id).name)
   lines($('inspect'), [
-    `${a.name} · ${avatars.types[a.kind % avatars.types.length].name} · likes ${a.interests.join(', ')}`,
+    `${a.name} · ${avatars.types.get(a.kind)?.name || 'Alex'} · likes ${a.interests.join(', ')}`,
     `sociable ${pct(a.traits.sociable)} · curious ${pct(a.traits.curious)} · calm ${pct(a.traits.calm)}`,
     `${a.conv ? `talking with ${[...a.conv.with].map((id) => a.memory.get(id)?.name || '?').join(', ')}` : a.goal.type} · sees ${a.seen || 0} · remembers ${a.memory.size} people, ${a.places.size} places · friends: ${friends.join(', ') || 'none yet'}`,
     'thinks: ' + a.thoughts.slice(-3).map((t) => t.text).join(' '),
@@ -623,10 +643,15 @@ function update(dt) {
 function frame(alpha, dt) {
   if (!ready) return
   const began = performance.now()
-  me.heading -= input.look().dx * 0.005
-  const y = district.heightAt(me.x, me.z)
-  game.camera.position.set(me.x + Math.sin(me.heading) * 9, y + 6, me.z + Math.cos(me.heading) * 9)
-  game.camera.lookAt(me.x, y + 1, me.z)
+  // the camera swings round you: left-right, up-down, and in and out
+  const turn = input.orbit()
+  me.heading -= turn.dx * 0.006
+  me.pitch = Math.max(0.06, Math.min(1.45, me.pitch + turn.dy * 0.005))
+  me.far = Math.max(2.5, Math.min(150, me.far * turn.zoom))
+  const y = district.heightAt(me.x, me.z) + 1.4
+  const flat = Math.cos(me.pitch) * me.far
+  game.camera.position.set(me.x + Math.sin(me.heading) * flat, y + Math.sin(me.pitch) * me.far, me.z + Math.cos(me.heading) * flat)
+  game.camera.lookAt(me.x, y, me.z)
   me.avatar.pose(me.x, me.z, me.heading + Math.PI, me.speed, dt)
 
   if (room) {
@@ -699,8 +724,9 @@ function frame(alpha, dt) {
     // anything that is not as it should be, said once, plainly
     status.note = [
       status.netNote && `${status.netNote} the society runs on the simulated mesh`,
-      avatars.model.startsWith('capsules') && 'avatars are capsules: the Alex model could not be read from chain',
-      status.types,
+      `avatar types: ${avatars.types.size} found, ${found.checked} of ${found.total} candidates checked` + (found.unread ? `, ${found.unread} unread` : '') + ` · ${avatars.stats.models} models and ${avatars.stats.images} textures loaded`,
+      // anything that would not load, with the loader's own reason, so a screenshot says what went wrong
+      ...[...avatars.problems].slice(0, 3).map(([what, reason]) => `could not load ${what}: ${reason}`.slice(0, 150)),
       S.mind === MINDS[2] && !globalThis.NEXUS_LLM && 'no language model is set, so avatars use their own minds',
     ]
       .filter(Boolean)
@@ -724,6 +750,10 @@ globalThis.NEXUS_LAB = {
     return society
   },
   select,
+  /** Where you are and how the camera sits. */
+  get view() {
+    return { x: me.x, z: me.z, yaw: me.heading, pitch: me.pitch, far: me.far }
+  },
 }
 
 ready = true

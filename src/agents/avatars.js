@@ -1,61 +1,83 @@
-// What an avatar looks like: the Alex model from chain, in the skin of its type,
-// with a name over its head that turns into a speech bubble when it talks.
+// What an avatar looks like: a real BRC-420 avatar, read from chain.
 //
-// One model is loaded once. Every avatar is a copy that shares its geometry, and
-// avatars of one type share their materials and texture. If the model cannot be
-// read from chain, avatars are capsules coloured by type, and everything else works.
+// A BRC-420 avatar's source inscription is a small document:
+//
+//   <metaverse p="brc-420" src="/content/<model>" srctype="glb" name="...">
+//     <materialdata>
+//       <texture src="/content/<image>" srctype="png" propname="diffuseMap, opacityMap">
+//       ...one for each material of the model, in order
+//     </materialdata>
+//     <script src="/content/<viewer>" async></script>
+//   </metaverse>
+//
+// It is read as text and nothing in it is run: the model and texture ids are picked
+// out of it, the model is parsed by the stack's glTF loader, and the textures go on
+// its materials in order. Many types share one model (Alex) and differ only in
+// their textures, so each model is loaded once and every avatar is a copy that
+// shares its geometry; avatars of one type share their materials too.
+//
+// An avatar stands as a capsule only until its model arrives, or if it cannot be
+// read at all, in which case `problems` says why.
 
 import * as THREE from 'three'
-import { ord } from '../stack/ord.js'
 import { ALEX_MODEL, ALEX_SKIN } from './registry.js'
 
-const ID = /[0-9a-f]{64}i\d+/g
+const ID = /[0-9a-f]{64}i\d+/
 const TALL = 1.75 // metres
+const attrs = (tag) => Object.fromEntries([...tag.matchAll(/([\w-]+)\s*=\s*"([^"]*)"/g)].map((m) => [m[1].toLowerCase(), m[2]]))
 
 /**
- * Work out which candidates really are Alex avatars, from chain, reading their
- * content as text only: nothing from an inscription is ever run. A candidate is
- * accepted only if its content names the exact Alex model. Its skin is the first
- * image it names. Stops after `max` accepted or `budget` candidates looked at, and
- * can be called again with `from` to carry on.
- *
- *   const { types, next, rejected, unread } = await findAvatarTypes(AVATAR_CANDIDATES)
- *   types  [{ name, source, skin }]
+ * Pick the model and textures out of a BRC-420 metaverse document, as text.
+ * Returns null if it is not one, or its model is not a GLB.
  */
-export async function findAvatarTypes(candidates, { from = 0, max = 8, budget = 16, read = ord.inscription, text = (id) => fetch('/content/' + id).then((r) => (r.ok ? r.text() : Promise.reject(new Error('ord ' + r.status)))), wait = 120 } = {}) {
-  const types = []
-  let rejected = 0
-  let unread = 0
-  let i = from
-  for (; i < candidates.length && types.length < max && i - from < budget; i++) {
+export function parseMetaverse(text) {
+  if (typeof text !== 'string') return null
+  const root = /<metaverse\b([^>]*)>/i.exec(text)
+  if (!root) return null
+  const top = attrs(root[1])
+  const model = ID.exec(top.src || '')?.[0]
+  if (!model || (top.p && top.p.toLowerCase() !== 'brc-420') || (top.srctype || 'glb').toLowerCase() !== 'glb') return null
+  const textures = [...text.matchAll(/<texture\b([^>]*)>/gi)]
+    .map((m) => attrs(m[1]))
+    .map((t) => ({ id: ID.exec(t.src || '')?.[0], props: (t.propname || 'diffuseMap').toLowerCase() }))
+    .filter((t) => t.id)
+    .slice(0, 16)
+  const use = attrs(/<bitmap-explorer\b([^>]*)>/i.exec(text)?.[1] || '').type || null
+  return { name: top.name || null, model, textures, use }
+}
+
+/** Read one source as text, or null if it is not a small HTML document. */
+async function readDocument(id) {
+  const res = await fetch('/content/' + id)
+  if (!res.ok) throw new Error('ord ' + res.status)
+  if (!/^text\/html/i.test(res.headers.get('content-type') || '') || Number(res.headers.get('content-length') || 0) > 300_000) return null
+  return (await res.text()).slice(0, 300_000)
+}
+
+/**
+ * Go through the registry's candidates, one read each, and report every one that is
+ * a BRC-420 avatar document. Runs in the background, gently, and can be stopped.
+ *
+ *   await discoverTypes(AVATAR_CANDIDATES, { onType: (type) => {}, onProgress: (tally) => {} })
+ *   type   { key, name, source, model, textures: [{ id, props }] }   key is the place in the list, from 1
+ *   tally  { checked, found, rejected, unread, total }
+ */
+export async function discoverTypes(candidates, { read = readDocument, onType, onProgress, wait = 300, stop = () => false } = {}) {
+  const tally = { checked: 0, found: 0, rejected: 0, unread: 0, total: candidates.length }
+  for (let i = 0; i < candidates.length && !stop(); i++) {
     const [name, source] = candidates[i]
     try {
-      const info = await read(source)
-      if (info.content_length > 300_000 || !/^(text\/|application\/json)/.test(info.content_type || '')) {
-        rejected++
-        continue
-      }
-      const body = await text(source)
-      if (!body.includes(ALEX_MODEL)) {
-        rejected++
-        continue
-      }
-      let skin = null
-      const named = [...new Set(body.match(ID) || [])].filter((id) => id !== ALEX_MODEL && id !== source).slice(0, 6)
-      for (const id of named) {
-        const ref = await read(id).catch(() => null)
-        if (ref && /^image\//.test(ref.content_type || '')) {
-          skin = id
-          break
-        }
-      }
-      types.push({ name, source, skin })
+      const parsed = parseMetaverse(await read(source))
+      if (parsed) (tally.found++, onType?.({ key: i + 1, name, source, model: parsed.model, textures: parsed.textures }))
+      else tally.rejected++
     } catch {
-      unread++
+      tally.unread++
     }
-    if (wait) await new Promise((done) => setTimeout(done, wait)) // gently: an ord server allows only so many reads a minute
+    tally.checked++
+    onProgress?.(tally)
+    if (wait) await new Promise((done) => setTimeout(done, wait)) // an ord server allows only so many reads a minute
   }
-  return { types, next: i, rejected, unread }
+  return tally
 }
 
 /** A copy of a rigged model with its own skeleton, sharing geometry with the original. */
@@ -70,7 +92,7 @@ function copyRigged(source) {
   for (const [from, to] of pairs) {
     if (!from.isSkinnedMesh) continue
     to.skeleton = from.skeleton.clone()
-    to.skeleton.bones = from.skeleton.bones.map((bone) => pairs.get(bone))
+    to.skeleton.bones = from.skeleton.bones.map((bone) => pairs.get(bone) || bone)
     to.bind(to.skeleton, from.bindMatrix)
   }
   return copy
@@ -91,9 +113,8 @@ function label() {
     g.textAlign = 'center'
     g.textBaseline = 'middle'
     // a long line is cut to two rows
-    const words = text.split(' ')
     const rows = ['']
-    for (const word of words) {
+    for (const word of text.split(' ')) {
       if (g.measureText(rows[rows.length - 1] + ' ' + word).width > 480 && rows.length < 2) rows.push(word)
       else rows[rows.length - 1] += (rows[rows.length - 1] ? ' ' : '') + word
     }
@@ -118,94 +139,142 @@ function label() {
 
 export function createAvatars({ scene, loadGLTF, heightAt }) {
   const list = new Map() // id -> avatar
-  const skins = new Map() // skin id -> materials for that type
+  const types = new Map([[0, { key: 0, name: 'Alex', source: ALEX_MODEL, model: ALEX_MODEL, textures: [], fill: ALEX_SKIN }]])
+  const models = new Map() // model id -> Promise of { scene, clips, scale, lift, materials } or null
+  const images = new Map() // texture id -> Promise of a texture or null
+  const wardrobe = new Map() // type key -> Map(model material -> that type's material)
+  const problems = new Map() // what could not be read -> why, for the page to show
   const capsule = new THREE.CapsuleGeometry(0.28, 0.7, 4, 12).translate(0, 0.63, 0)
-  let base = null // { scene, clips, scale, lift } once Alex has loaded
-  const types = [{ name: 'Alex', source: ALEX_MODEL, skin: ALEX_SKIN }]
+  const stats = { models: 0, images: 0 }
+
+  /** One model, read and measured once however many avatars wear it. */
+  function model(id) {
+    if (!models.has(id))
+      models.set(
+        id,
+        loadGLTF('/content/' + id)
+          .then((gltf) => {
+            const box = new THREE.Box3().setFromObject(gltf.scene)
+            const scale = TALL / (box.max.y - box.min.y || 1)
+            // the model's materials, in the order the file lists them: that is the order textures are given in
+            const found = new Set()
+            gltf.scene.traverse((node) => node.isMesh && [].concat(node.material).forEach((m) => found.add(m)))
+            const place = (m) => gltf.parser?.associations?.get(m)?.materials ?? 1e9
+            const materials = [...found].sort((a, b) => place(a) - place(b))
+            stats.models++
+            return { scene: gltf.scene, clips: gltf.animations || [], scale, lift: -box.min.y * scale, materials }
+          })
+          .catch((err) => (problems.set('model ' + id.slice(0, 8) + '…', err.message), null)),
+      )
+    return models.get(id)
+  }
+
+  /** One texture, read once. Null if it is not an image that can be drawn. */
+  function image(id) {
+    if (!images.has(id))
+      images.set(
+        id,
+        new THREE.TextureLoader()
+          .loadAsync('/content/' + id)
+          .then((texture) => {
+            texture.flipY = false // as glTF textures are
+            texture.colorSpace = THREE.SRGBColorSpace
+            stats.images++
+            return texture
+          })
+          .catch(() => (problems.set('texture ' + id.slice(0, 8) + '…', 'not an image that can be drawn'), null)),
+      )
+    return images.get(id)
+  }
+
+  /** The materials one type wears on one model: made once, shared by every avatar of that type. */
+  async function clothes(type, base) {
+    if (wardrobe.has(type.key)) return wardrobe.get(type.key)
+    const worn = new Map()
+    wardrobe.set(type.key, worn)
+    const loaded = await Promise.all(type.textures.map((t) => image(t.id)))
+    // the model's own skin fills in where a type gives no texture and the model has none of its own
+    const fill = type.fill && base.materials.some((m) => !m.map) ? await image(type.fill) : null
+    base.materials.forEach((material, i) => {
+      const texture = loaded.length === 1 ? loaded[0] : loaded[i]
+      const props = type.textures.length === 1 ? type.textures[0].props : type.textures[i]?.props || ''
+      if (!texture && !(fill && !material.map)) return
+      const copy = material.clone()
+      copy.map = texture || fill
+      if (/opacity/.test(props)) (copy.alphaTest = 0.5), (copy.transparent = false) // cut-out, so it sorts like a solid
+      worn.set(material, copy)
+    })
+    return worn
+  }
 
   const avatars = {
     list,
     types,
-    model: 'capsules',
-
-    /** Read the Alex model from chain. Resolves either way; `model` says what avatars are made of. */
-    async loadBase() {
-      try {
-        const gltf = await loadGLTF('/content/' + ALEX_MODEL)
-        const box = new THREE.Box3().setFromObject(gltf.scene)
-        const tall = box.max.y - box.min.y || 1
-        base = { scene: gltf.scene, clips: gltf.animations || [], scale: TALL / tall, lift: -box.min.y * (TALL / tall) }
-        avatars.model = `Alex (${base.clips.length} animation${base.clips.length === 1 ? '' : 's'})`
-      } catch (err) {
-        avatars.model = 'capsules (the Alex model could not be read from chain)'
-      }
-      return avatars.model
-    },
-
-    /** The materials of one type: the model's own, wearing that type's skin. Made once per type. */
-    dress(body, type) {
-      if (!type.skin) return
-      let wear = skins.get(type.skin)
-      if (!wear) {
-        const texture = new THREE.TextureLoader().load('/content/' + type.skin)
-        texture.flipY = false // as glTF textures are
-        texture.colorSpace = THREE.SRGBColorSpace
-        wear = new Map() // original material -> skinned copy
-        wear.texture = texture
-        skins.set(type.skin, wear)
-      }
-      body.traverse((node) => {
-        if (!node.isMesh) return
-        if (!wear.has(node.material)) {
-          const material = node.material.clone()
-          material.map = wear.texture
-          wear.set(node.material, material)
-        }
-        node.material = wear.get(node.material)
-      })
-    },
+    problems,
+    stats,
+    /** Read the Alex model now, so the first avatars do not wait. Resolves either way. */
+    loadBase: () => model(ALEX_MODEL),
 
     add(id, { name, kind = 0 }) {
-      const type = types[kind % types.length]
       const group = new THREE.Group()
-      let mixer = null
-      let walk = null
-      let idle = null
-      if (base) {
-        const body = copyRigged(base.scene)
-        body.scale.multiplyScalar(base.scale)
-        body.position.y = base.lift
-        avatars.dress(body, type)
-        group.add(body)
-        if (base.clips.length) {
-          mixer = new THREE.AnimationMixer(body)
-          const find = (pattern) => base.clips.find((clip) => pattern.test(clip.name))
-          const walkClip = find(/walk|run|move/i) || base.clips[0]
-          const idleClip = find(/idle|stand|breath/i)
-          walk = mixer.clipAction(walkClip)
-          walk.play()
-          if (idleClip && idleClip !== walkClip) (idle = mixer.clipAction(idleClip)), idle.play()
-        }
-      } else {
-        const hue = ((kind * 0.61803) % 1 + 1) % 1
-        group.add(new THREE.Mesh(capsule, new THREE.MeshStandardMaterial({ color: new THREE.Color().setHSL(hue, 0.55, 0.6) })))
-      }
+      const stand = new THREE.Mesh(capsule, new THREE.MeshStandardMaterial({ color: 0x8a93a6 }))
+      group.add(stand)
       const tag = label()
       tag.draw(name, false)
       group.add(tag.sprite)
       scene.add(group)
 
+      let body = null
+      let mixer = null
+      let walk = null
+      let idle = null
+      let wearing = -1
       let speakingUntil = 0
       let pop = 0
       const avatar = {
         id,
         name,
         group,
+        kind,
+        /** Become a type: its model, in its textures. Stays as it is if that cannot be read. */
+        async wear(key) {
+          const type = types.get(key) || types.get(0)
+          avatar.kind = type.key
+          const want = (wearing = type.key)
+          const base = (await model(type.model)) || (type.key ? await model(ALEX_MODEL) : null)
+          if (!base || want !== wearing || !list.has(id)) return
+          const worn = await clothes(type, base)
+          if (want !== wearing || !list.has(id)) return
+          const next = copyRigged(base.scene)
+          next.scale.multiplyScalar(base.scale)
+          next.position.y = base.lift
+          next.traverse((node) => {
+            if (!node.isMesh) return
+            node.frustumCulled = false // a skinned mesh's bounds are those of its rest pose
+            node.material = Array.isArray(node.material) ? node.material.map((m) => worn.get(m) || m) : worn.get(node.material) || node.material
+          })
+          group.remove(stand)
+          if (body) group.remove(body)
+          body = next
+          group.add(body)
+          mixer = walk = idle = null
+          if (base.clips.length) {
+            mixer = new THREE.AnimationMixer(body)
+            const find = (pattern) => base.clips.find((clip) => pattern.test(clip.name))
+            const walkClip = find(/walk|run|move/i) || base.clips[0]
+            const idleClip = find(/idle|stand|breath/i)
+            walk = mixer.clipAction(walkClip)
+            walk.play()
+            if (idleClip && idleClip !== walkClip) (idle = mixer.clipAction(idleClip)), idle.play()
+          }
+        },
         /** Stand it at a place, facing a way, moving at a speed. */
         pose(x, z, heading, speed, dt, animate = true) {
           const k = Math.sin((Math.max(pop, 0) / 0.5) * Math.PI)
           pop -= dt
-          group.position.set(x, heightAt(x, z) + 0.7 * k, z)
+          // with no animation in the model, a walker bobs so that it does not glide
+          const bob = !mixer && speed > 0.1 ? Math.abs(Math.sin(performance.now() / 110 + x)) * 0.07 : 0
+          group.position.set(x, heightAt(x, z) + 0.7 * k + bob, z)
           group.scale.set(1 + 0.3 * k, 1 - 0.25 * k, 1 + 0.3 * k)
           group.rotation.y = heading
           if (mixer && animate) {
@@ -214,7 +283,7 @@ export function createAvatars({ scene, loadGLTF, heightAt }) {
             if (idle) (walk.weight = moving), (idle.weight = 1 - moving)
             else walk.timeScale = moving
             mixer.update(dt)
-          } else if (!base) group.children[0].position.y = speed > 0.1 ? Math.abs(Math.sin(performance.now() / 110 + x)) * 0.08 : 0
+          }
           if (speakingUntil && performance.now() > speakingUntil) (speakingUntil = 0), tag.draw(name, false)
         },
         say(text) {
@@ -238,6 +307,7 @@ export function createAvatars({ scene, loadGLTF, heightAt }) {
         },
       }
       list.set(id, avatar)
+      avatar.wear(kind)
       return avatar
     },
   }

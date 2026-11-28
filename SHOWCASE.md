@@ -36,11 +36,13 @@ Every setting changes in place, without reloading the page, and is kept in the a
 
 The society has a room of its own, named with a code kept in the address (`?lab=`), so one visitor's experiment never lands in another's room or in the showcase's public room. Share the address to bring someone into yours.
 
-**Looks** (`src/agents/avatars.js`, `src/agents/registry.js`). The confirmed Alex model and default skin. The registry also holds 77 candidate avatar types, none of them checked. **Spawn all avatar types** reads candidates from chain, 16 at a time, and accepts one only if its content names the exact Alex model; its skin is the first image it names. Content is read as text and never run. If the Alex model cannot be read, avatars are capsules and everything else works.
+**Looks** (`src/agents/avatars.js`, `src/agents/registry.js`). A BRC-420 avatar's source inscription is a small `<metaverse>` document that names a GLB model and a texture for each of its materials. The page looks up all 77 candidates in the registry as it runs, one read each, and every one that is such a document becomes an avatar type. Each type found goes straight onto an avatar that was sharing its looks, so the district shows as many different avatars as it has people. A document is read as text: its model and texture ids are picked out, and its own script is never loaded or run. Many types share the Alex model and differ only in textures, so each model is loaded once and textures only for types being worn. **Spawn all avatar types** sets the population to one of each type found. An avatar is a grey capsule only until its model arrives; if a model or texture will not load, the HUD gives the loader's own reason.
 
 **Language model.** At the **language model** mind, an avatar asks `globalThis.NEXUS_LLM({ me, interests, partner, history, topic })` for its line and uses its own words if that is missing or fails. An inscription cannot reach an outside server, so this works only where the page is hosted somewhere that can, or with a model that runs in the page. None is included.
 
 **Controls.** Start, pause, stop; number of avatars; mind (wander only, own mind, language model); social activity; conversation; network; spawn all avatar types. Tap an avatar to read its traits, what it is doing, its thoughts and its conversations. The HUD shows drawing (frames, draw calls) and network (state packets, lines, bytes, refused messages, thinking time) on separate lines.
+
+**Moving and looking** (`src/touch.js`). A joystick, bottom left, walks you; a drag anywhere else swings the camera round you, left-right and up-down; two fingers or the mouse wheel zoom. Every way a touch can end lets go of it, so the camera and the stick cannot be left stuck.
 
 **Collisions.** Avatars and models are solid, through Rapier's character controller. Walking into someone makes both squash and hop, with a ring at the spot. The bots under **Stress and world** are not solid.
 
