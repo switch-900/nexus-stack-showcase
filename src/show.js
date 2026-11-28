@@ -290,5 +290,7 @@ export function createShow(world) {
   /** Each act's name and what it shows, with the facts filled in. */
   show.programme = () => ACTS.map((act) => ({ name: act.name, note: act.note.replace(/\{(\w+)\}/g, (_, key) => w.facts()[key] ?? '') }))
   show.acts = ACTS
+  /** Tone.js, once it has arrived: for anything that wants to listen in on the show's sound. */
+  show.tone = () => tone
   return show
 }

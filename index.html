@@ -15,6 +15,10 @@ button{font:inherit;color:inherit}
 #stack{background:#f7931a14;border:1px solid #f7931a;border-radius:10px;padding:10px;font-size:12px;line-height:1.45}
 #stack a{display:block;margin:6px 0;color:#f7931a;font-weight:600;word-break:break-all;-webkit-user-select:text;user-select:text;touch-action:auto}
 #stack button{width:100%;padding:9px;background:#ffffff14;border:1px solid #ffffff24;border-radius:10px}
+#rec,#saved{position:fixed;left:12px;top:54px;background:#0b1020cc;border:1px solid #ffffff2e;border-radius:999px;padding:8px 14px;backdrop-filter:blur(8px)}
+#rec.on{background:#d92d2d;border-color:#d92d2d;font-weight:600}
+#saved{top:96px;background:#f7931a;color:#14100a;border:0;font-weight:600}
+#saved[hidden]{display:none}
 #menu{position:fixed;right:12px;top:10px;background:#0b1020cc;border:1px solid #ffffff2e;border-radius:999px;padding:9px 16px;backdrop-filter:blur(8px)}
 #drawer{position:fixed;right:12px;top:58px;width:min(340px,calc(100vw - 24px));max-height:calc(100vh - 74px);overflow:hidden auto;z-index:2;touch-action:pan-y;background:#0b1020e8;border:1px solid #ffffff24;border-radius:16px;padding:12px;box-sizing:border-box;backdrop-filter:blur(10px);box-shadow:0 12px 40px #0009}
 #drawer *{box-sizing:border-box;max-width:100%}
@@ -57,6 +61,8 @@ body.show #stick,body.show #nexus-inscribe{display:none!important}
 <div id="app"></div>
 <button id="menu">Menu ▾</button>
 <button id="explore">Explore</button>
+<button id="rec">● Rec</button>
+<button id="saved" hidden></button>
 <a id="built" target="_blank" rel="noopener"><b>Built with Nexus Stack</b><u></u></a>
 <div id="drawer" hidden>
 <div id="inspect" hidden></div>

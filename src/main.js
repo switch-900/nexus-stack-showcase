@@ -37,6 +37,7 @@ import { createTouch } from './touch.js'
 import { createWeather } from './weather.js'
 import { createShow } from './show.js'
 import { createMusic } from './music.js'
+import { createRecorder, clockText } from './record.js'
 import { GAME } from './config.js'
 
 const params = new URLSearchParams(location.search)
@@ -80,7 +81,7 @@ const status = { district: 'loading', players: 'offline', renderer: 'WebGL', per
 /** 15474 -> 15k, 459864 -> 460k: the HUD has little room on a phone. */
 const short = (n) => (n >= 1e6 ? (n / 1e6).toFixed(1) + 'M' : n >= 1e4 ? Math.round(n / 1e3) + 'k' : String(Math.round(n)))
 const why = (err) => (/dynamically imported module|^ord |Failed to fetch|script/i.test(err.message) ? 'could not be read from chain' : err.message)
-const drawHud = () => lines($('hud'), [`${bitmapNumber}.bitmap · ${status.district} · ${status.players}`, 'drawing: ' + status.renderer + status.perf, status.net, status.note, status.physics, status.crowd, status.assets, status.wallet])
+const drawHud = () => lines($('hud'), [`${bitmapNumber}.bitmap · ${status.district} · ${status.players}`, 'drawing: ' + status.renderer + status.perf, status.net, status.note, status.physics, status.crowd, status.assets, status.wallet, status.record])
 drawHud()
 
 // ---- renderer: WebGL, or three's WebGPU renderer from chain -------------------
@@ -877,7 +878,8 @@ $('explore').onclick = () => (show.running ? (stopShow(), openMenu(false)) : pla
 drawActs()
 // ---- music: an inscription, played as the soundtrack --------------------------------------------
 
-const music = createMusic({ id: musicId, loadSynth: libs.tinySynth })
+let musicPlayer = null // the music's own <audio>, kept so that a recording can listen to it
+const music = createMusic({ id: musicId, loadSynth: libs.tinySynth, makeAudio: (src) => (musicPlayer = new Audio(src)) })
 // the music plays everywhere, except on a parcel whose item has sound: there the music
 // waits and the parcel is heard, and a video's screen shows its picture
 const sound = createParcelSound({
@@ -903,6 +905,73 @@ addEventListener('pointerdown', () => {
   sound.refresh()
 })
 setWeather()
+
+// ---- recording: the picture and the sound, to a video file --------------------------------------
+// Only in this fork. One button: press to start, press to stop, then save or share the
+// video. The picture is the canvas alone, so nothing laid over it is in the video.
+
+const mix = { context: null, out: null, heard: new Set() }
+/** The sound to record: the music, the parcel you stand on and the show's rain and thunder, mixed into one track. */
+function recordedSound() {
+  const Context = globalThis.AudioContext || globalThis.webkitAudioContext
+  if (!Context) return []
+  mix.context ||= new Context()
+  mix.out ||= mix.context.createMediaStreamDestination()
+  mix.context.resume?.()
+  // an element can be handed to a mixer only once, and from then on is heard through it
+  for (const element of [musicPlayer, media]) {
+    if (!element || mix.heard.has(element)) continue
+    mix.heard.add(element)
+    const source = mix.context.createMediaElementSource(element)
+    source.connect(mix.context.destination)
+    source.connect(mix.out)
+  }
+  // Tone.js has a context of its own: its sound comes across as a stream
+  const Tone = show.tone()
+  if (Tone && !mix.heard.has(Tone)) {
+    try {
+      const raw = Tone.getContext().rawContext
+      const tap = raw.createMediaStreamDestination()
+      Tone.getDestination().connect(tap)
+      mix.context.createMediaStreamSource(tap.stream).connect(mix.out)
+      mix.heard.add(Tone)
+    } catch {} // the show's rain and thunder are then left out of the recording
+  }
+  return mix.out.stream.getAudioTracks()
+}
+let recorder = null
+let video = null // the last recording: { file, url }
+$('rec').onclick = async () => {
+  if (recorder?.recording) {
+    const made = await recorder.stop()
+    $('rec').classList.remove('on')
+    $('rec').textContent = '● Rec'
+    if (!made?.blob.size) return void (status.record = 'recording: nothing was recorded')
+    if (video) URL.revokeObjectURL(video.url)
+    video = { file: new File([made.blob], made.name, { type: made.type }), url: URL.createObjectURL(made.blob) }
+    $('saved').textContent = `Save video · ${clockText(made.seconds)} · ${(made.blob.size / 1e6).toFixed(1)} MB`
+    $('saved').hidden = false
+    status.record = `recording: ${made.name} is ready`
+    return
+  }
+  recorder = createRecorder({ canvas: game.renderer.domElement, sound: recordedSound, name: `${GAME.name}-${bitmapNumber}` })
+  if (!recorder.start()) return void (status.record = 'recording: ' + recorder.note)
+  $('saved').hidden = true
+  $('rec').classList.add('on')
+  status.record = 'recording'
+}
+// a phone's share sheet saves it to the camera roll or posts it; anywhere else it is a download
+$('saved').onclick = async () => {
+  if (!video) return
+  if (navigator.canShare?.({ files: [video.file] })) {
+    try {
+      return await navigator.share({ files: [video.file], title: GAME.title })
+    } catch (err) {
+      if (err.name === 'AbortError') return // the sheet was closed
+    }
+  }
+  Object.assign(document.createElement('a'), { href: video.url, download: video.file.name }).click()
+}
 
 // ---- controls: lil-gui from chain, in a panel that drops down from Menu ----------------------
 
@@ -1091,6 +1160,7 @@ function frame(alpha, dt) {
     // the items round where the camera is; and the sound of the parcel you yourself stand on
     nearItems()
     solidify()
+    if (recorder?.recording) $('rec').textContent = '■ ' + clockText(recorder.seconds())
     const under = show.running ? undefined : items.on(district.slotAt(me.x, me.z))
     sound.stand(under?.item)
     showPicture()

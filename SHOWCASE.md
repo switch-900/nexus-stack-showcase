@@ -26,6 +26,20 @@ Every setting changes in place, without reloading the page, and is kept in the a
 
 The page says what it is built with: **Built with Nexus Stack** and the repository's address are at the top of the screen all the time, and **Build your own** in the menu has the link with a button to copy it. The address is `repo` in `src/config.js`. Inside a marketplace's preview frame a link cannot open, which is why the address is also there to read.
 
+## Recording (this branch only)
+
+This is the `record` branch: the showcase with a recorder, for making videos of it. The page that is inscribed is `main`, which has none of this. The branch is published beside the test page, at `/record/`.
+
+**● Rec**, under Explore, starts a recording; the button turns red and counts; press it again to stop. **Save video** then appears: on a phone it opens the share sheet, to save to the camera roll or post; elsewhere it downloads the file.
+
+| | |
+|---|---|
+| Picture | The game's canvas alone, at the size it is on screen, 30 frames a second. Buttons, the menu and the show's caption are not part of the canvas, so they are not in the video |
+| Sound | The music, the parcel you are standing on, and the show's rain and thunder, mixed into one track |
+| File | MP4 where the browser can make one (Safari, recent Chrome), WebM otherwise; `nexus-stack-showcase-<bitmap>-<date>-<time>` |
+
+The browser does the encoding (`MediaRecorder`), in `src/record.js`. A long recording is held in memory until it is saved: a minute is about 60 MB at most. To bring the branch up to date with the showcase: `git checkout record && git merge main`.
+
 ## The show
 
 The show plays by itself when the page opens: eight acts, about two minutes, then round again. It is silent until the first press anywhere, because a browser only allows sound after one. While it plays the screen is the show's: the joystick is hidden, and on the test page so is the Ready to inscribe button with its fee notice; both come back when the show stops. The menu lists the acts, with the one playing marked and a bar for how far through it is; tap an act to jump to it, or **Stop the show** to walk about yourself. Stopping it, or `?show=0` in the address, keeps it off.
