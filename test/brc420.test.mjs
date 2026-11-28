@@ -1,48 +1,49 @@
-// Choosing BRC-420 models for the showcase: only real glTF / GLB sources, never a guess.
+// Finding the 3D models among every BRC-420 source: only what the chain says is one.
 
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { BRC420_SOURCES, findModels, fitToParcel } from '../src/brc420.js'
+import { BRC420_SOURCES, discoverModels, fitToParcel } from '../src/brc420.js'
 
 test('the list holds source inscription ids, each once', () => {
-  assert.ok(BRC420_SOURCES.length >= 20)
-  for (const [name, id] of BRC420_SOURCES) {
-    assert.ok(name.length > 0)
-    assert.match(id, /^[0-9a-f]{64}i\d+$/)
-  }
-  assert.equal(new Set(BRC420_SOURCES.map(([, id]) => id)).size, BRC420_SOURCES.length)
+  assert.ok(BRC420_SOURCES.length > 1500)
+  for (const id of BRC420_SOURCES) assert.match(id, /^[0-9a-f]{64}i\d+$/)
+  assert.equal(new Set(BRC420_SOURCES).size, BRC420_SOURCES.length)
 })
 
-test('findModels keeps glTF and GLB sources and counts everything else', async () => {
+test('discoverModels tells a GLB, a model document, an avatar document and everything else apart', async () => {
+  const id = (c) => c.repeat(64) + 'i0'
+  const doc = (use, extra = '') => `<metaverse p="brc-420" src="/content/${id('a')}" srctype="glb" name="Thing">${extra}<bitmap-explorer type="${use}"></bitmap-explorer></metaverse>`
   const chain = {
-    a: { content_type: 'model/gltf-binary', content_length: 900_000 },
-    b: { content_type: 'text/html;charset=utf-8', content_length: 4_000 }, // a viewer page, not the asset
-    c: { content_type: 'model/gltf+json', content_length: 20_000 },
-    d: { content_type: 'model/gltf-binary', content_length: 9_000_000 }, // too big for a phone
-    e: { content_type: 'image/png', content_length: 50_000 },
-    g: {}, // no content at all
+    glb: { info: { content_type: 'model/gltf-binary', content_length: 900_000 } },
+    object: { info: { content_type: 'text/html;charset=utf-8', content_length: 600 }, text: doc('3d object', `<texture src="/content/${id('b')}" propname="diffuseMap">`) },
+    avatar: { info: { content_type: 'text/html;charset=utf-8', content_length: 600 }, text: doc('3d avatar') },
+    page: { info: { content_type: 'text/html;charset=utf-8', content_length: 600 }, text: '<html>a viewer page</html>' },
+    bigPage: { info: { content_type: 'text/html', content_length: 2_000_000 }, text: doc('3d object') },
+    image: { info: { content_type: 'image/png', content_length: 50_000 } },
   }
-  const asked = []
-  const read = async (id) => {
-    asked.push(id)
-    if (!chain[id]) throw new Error('ord /r/inscription/' + id + ' -> 429')
-    return chain[id]
-  }
-  const sources = ['a', 'b', 'c', 'd', 'e', 'f', 'g'].map((id) => ['name ' + id, id])
-  const { models, skipped } = await findModels(sources, { read })
-
-  assert.deepEqual(models, [
-    { name: 'name a', id: 'a', bytes: 900_000 },
-    { name: 'name c', id: 'c', bytes: 20_000 },
+  const texts = []
+  const models = []
+  const avatars = []
+  const tally = await discoverModels(['glb', 'object', 'avatar', 'page', 'bigPage', 'image', 'gone'], {
+    wait: 0,
+    info: async (s) => (chain[s] ? chain[s].info : Promise.reject(new Error('ord 429'))),
+    read: async (s) => (texts.push(s), chain[s].text),
+    onModel: (m) => models.push(m),
+    onAvatar: (a) => avatars.push(a),
+  })
+  assert.deepEqual(tally, { checked: 7, models: 2, avatars: 1, other: 3, unread: 1, total: 7 })
+  assert.deepEqual(models.sort((p, q) => p.index - q.index), [
+    { index: 0, source: 'glb', model: 'glb', textures: [], name: null, bytes: 900_000 },
+    { index: 1, source: 'object', model: id('a'), textures: [{ id: id('b'), props: 'diffusemap' }], name: 'Thing' },
   ])
-  assert.deepEqual(skipped, { notModel: 3, tooBig: 1, unread: 1 })
-  assert.deepEqual(asked.sort(), ['a', 'b', 'c', 'd', 'e', 'f', 'g'], 'each source read once')
+  assert.deepEqual(avatars, [{ index: 2, source: 'avatar', model: id('a'), textures: [], name: 'Thing' }])
+  assert.deepEqual(texts.sort(), ['avatar', 'object', 'page'], 'only small documents are read as text')
 })
 
-test('findModels keeps the order of the list whatever order the chain answers in', async () => {
-  const read = (id) => new Promise((done) => setTimeout(() => done({ content_type: 'model/gltf-binary', content_length: 1 }), id === 'slow' ? 30 : 1))
-  const { models } = await findModels([['1', 'slow'], ['2', 'x'], ['3', 'y']], { read })
-  assert.deepEqual(models.map((m) => m.name), ['1', '2', '3'])
+test('discoverModels can be stopped part way', async () => {
+  let seen = 0
+  const tally = await discoverModels(['a', 'b', 'c', 'd', 'e', 'f'], { wait: 0, atOnce: 1, info: async () => (seen++, { content_type: 'image/png' }), stop: () => seen >= 2 })
+  assert.equal(tally.checked, 2)
 })
 
 test('fitToParcel stands a model on its base, inside the parcel', () => {

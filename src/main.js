@@ -20,8 +20,8 @@
 // runs them (src/agents/) imports none of that.
 
 import * as THREE from 'three'
-import { createEngine, loadDistrict, buildDistrict, joinRoom, loadRapier, loadGLTF, ownsBitmap, connectWallet, onAccount, myNames, libs } from './stack/index.js'
-import { BRC420_SOURCES, findModels, fitToParcel } from './brc420.js'
+import { createEngine, ord, loadDistrict, buildDistrict, joinRoom, loadRapier, loadGLTF, ownsBitmap, connectWallet, onAccount, myNames, libs } from './stack/index.js'
+import { BRC420_SOURCES, discoverModels, fitToParcel } from './brc420.js'
 import { createSimMesh } from './sim/mesh.js'
 import { addBots } from './sim/bots.js'
 import { createSolid } from './solid.js'
@@ -57,7 +57,7 @@ const S = {
   crowd: Math.floor(num('crowd', 0)),
   balls: Math.floor(num('balls', 0)),
   boxes: Math.floor(num('boxes', 0)),
-  assets: Math.floor(num('assets', 0)),
+  assets: Math.floor(num('assets', GAME.models)),
   speed: num('speed', 8) || 8,
   gpu: params.get('gpu') === 'webgpu' ? 'webgpu' : 'webgl',
 }
@@ -67,6 +67,8 @@ document.title = GAME.title
 const $ = (id) => document.getElementById(id)
 const status = { district: 'loading', players: 'offline', renderer: 'WebGL', perf: '', net: '', physics: '', crowd: '', assets: '', wallet: '' }
 /** A short reason for the HUD: a loader's own error names a long address. */
+/** 15474 -> 15k, 459864 -> 460k: the HUD has little room on a phone. */
+const short = (n) => (n >= 1e6 ? (n / 1e6).toFixed(1) + 'M' : n >= 1e4 ? Math.round(n / 1e3) + 'k' : String(Math.round(n)))
 const why = (err) => (/dynamically imported module|^ord |Failed to fetch|script/i.test(err.message) ? 'could not be read from chain' : err.message)
 const drawHud = () => lines($('hud'), [`${bitmapNumber}.bitmap · ${status.district} · ${status.players}`, 'drawing: ' + status.renderer + status.perf, status.net, status.note, status.physics, status.crowd, status.assets, status.wallet])
 drawHud()
@@ -126,7 +128,7 @@ const layout = await loadDistrict(bitmapNumber).catch((err) => {
 })
 // 1x1 parcel = 100 m x 100 m, with a 1 m seam between parcels
 const district = buildDistrict(layout, { cell: GAME.parcelMetres, gap: 1 })
-status.district = (layout.standIn ? 'STAND-IN LAYOUT (no ord server)' : `${layout.slots.length} parcels`) + ` (1x1 = ${GAME.parcelMetres} m)`
+status.district = (layout.standIn ? 'STAND-IN LAYOUT' : `${layout.slots.length} parcels`) + ` (${GAME.parcelMetres} m)`
 drawHud()
 
 const sun = new THREE.DirectionalLight(0xffe2b8, 1.7)
@@ -177,13 +179,17 @@ const wearers = (key) => (society?.agents || []).filter((agent) => agent.kind ==
 const rarest = () => [...avatars.types.keys()].sort((p, q) => wearers(p).length - wearers(q).length || p - q)[0]
 discoverTypes(AVATAR_CANDIDATES, {
   onProgress: (tally) => Object.assign(found, tally),
-  onType(type) {
-    avatars.types.set(type.key, type)
-    // whoever shares their looks with the most others changes into the new type
-    const crowded = [...avatars.types.keys()].map(wearers).sort((p, q) => q.length - p.length)[0]
-    if (crowded?.length > 1) dress(crowded[crowded.length - 1], type.key)
-  },
+  onType: addType,
 })
+function addType(type) {
+  if ([...avatars.types.values()].some((known) => known.source === type.source)) return
+  avatars.types.set(type.key, type)
+  // the bots take on new skins too, a moment after the last one arrives
+  if (crowd && (crowd.skins || 0) < 8) (clearTimeout(lookTimer), (lookTimer = setTimeout(crowdLook, 2000)))
+  // whoever shares their looks with the most others changes into the new type
+  const crowded = [...avatars.types.keys()].map(wearers).sort((p, q) => q.length - p.length)[0]
+  if (crowded?.length > 1) dress(crowded[crowded.length - 1], type.key)
+}
 function dress(agent, key) {
   agent.kind = key // sent with its state, so other people's pages dress it the same
   avatars.list.get(agent.id)?.wear(key)
@@ -198,7 +204,7 @@ loadRapier()
     solid = createSolid(RAPIER, district)
     me.body = solid.character(me.x, me.z, 'me')
     for (const agent of society?.agents || []) agent.body = solid.character(agent.x, agent.z, agent.id)
-    for (const holder of assets.placed) holder.userData.unblock = block(holder)
+    for (const holder of models.placed) holder.userData.unblock = block(holder)
     status.physics = 'physics: solid (Rapier)'
     if (S.balls) setBalls(S.balls)
   })
@@ -241,7 +247,7 @@ joinRoom(`${GAME.name}-${bitmapNumber}`, { nick })
   .catch((err) => console.warn('[net] single player:', err.message))
 const showPlayers = () => {
   const n = room.peers.size
-  status.players = n === 1 ? '1 other player here' : `${n} other players here`
+  status.players = n === 1 ? '1 other player' : `${n} other players`
   drawHud()
 }
 /** Draw everyone a room tells us about, except the avatars this page runs itself. */
@@ -430,6 +436,7 @@ async function setCrowd(n) {
     crowd.bots.stop()
     crowd.room.leave()
     discard(crowd.mesh)
+    crowd.look?.remove()
   }
   crowd = null
   status.crowd = ''
@@ -438,8 +445,24 @@ async function setCrowd(n) {
   const simRoom = await joinRoom('crowd', { nick, mesh: sim })
   const bots = addBots(sim, simRoom.roomId, n, { area: Math.max(60, Math.sqrt(n) * 4) })
   const net = sim.stats(simRoom.roomId)
-  crowd = { sim, room: simRoom, bots, mesh: instanced(new THREE.CapsuleGeometry(0.28, 0.7, 4, 12).translate(0, 0.63, 0), 0xb9c0cc, n), pop: new Float32Array(n), last: 0, about: `bots: ${n} simulated · about ${net.linksPerMember.toFixed(0)} links each · ${net.hopsMax} hops across` }
+  crowd = { sim, room: simRoom, bots, n, mesh: instanced(new THREE.CapsuleGeometry(0.28, 0.7, 4, 12).translate(0, 0.63, 0), 0xb9c0cc, n), pop: new Float32Array(n), was: new Float32Array(n * 3), last: 0, look: null }
+  crowd.about = `bots: ${n} simulated · ${net.linksPerMember.toFixed(0)} links each, ${net.hopsMax} hops`
   status.crowd = crowd.about
+  crowdLook()
+}
+/** Up to 1,000 of the bots nearest you are drawn as Alex, in up to eight of the skins found so far. The rest stay capsules. */
+let lookTimer = 0
+function crowdLook() {
+  const mine = crowd
+  if (!mine) return
+  const keys = [...avatars.types.keys()].slice(0, 8)
+  avatars.crowd(Math.min(mine.n, 1000), keys).then((look) => {
+    if (crowd !== mine) return look?.remove()
+    mine.look?.remove()
+    mine.look = look
+    mine.skins = keys.length
+    if (look && !mine.about.includes('Alex')) mine.about += ` · near ones are Alex (${short(look.triangles)} triangles each)`
+  })
 }
 
 // ---- balls, boxes ------------------------------------------------------------------------------
@@ -467,83 +490,87 @@ function setBoxes(n) {
   }
 }
 
-// ---- BRC-420 models on the parcels -----------------------------------------------
-// Each deploy's source inscription, which is the asset itself, drawn from
-// /content/<source id>. The chain says which sources are models: see src/brc420.js.
+// ---- BRC-420 3D models on the parcels ------------------------------------------------
+// Every BRC-420 source is looked up on chain in the background. Each 3D model found is
+// stood on the next parcel out from the middle, up to the number asked for. A source
+// that turns out to be an avatar becomes an avatar type instead. See src/brc420.js.
 
-const assets = { found: null, loaded: new Map(), placed: [], run: 0 }
+const models = { known: [], placed: [], next: 0, busy: false, started: false, tally: null, bytes: 0, failed: 0, tooBig: 0 }
+const byDistance = layout.slots
+  .map((slot, i) => ({ i, span: slot.size * district.cell, far: district.slotTop(i, spot).setY(0).length() }))
+  .sort((a, b) => a.far - b.far)
 /** Make a placed model solid: a box round it that avatars walk round. */
 function block(holder) {
   const box = new THREE.Box3().setFromObject(holder)
   return solid.obstacle((box.min.x + box.max.x) / 2, box.min.y, (box.min.z + box.max.z) / 2, (box.max.x - box.min.x) / 2, (box.max.y - box.min.y) / 2, (box.max.z - box.min.z) / 2)
 }
-async function setAssets(n) {
-  const run = ++assets.run
-  for (const holder of assets.placed) (root.remove(holder), holder.userData.unblock?.())
-  assets.placed = []
-  for (let i = places.length - 1; i >= 0; i--) if (places[i].id.startsWith('model-')) places.splice(i, 1)
-  status.assets = ''
-  if (!n) return
-  status.assets = `assets: reading ${BRC420_SOURCES.length} BRC-420 sources from chain`
-  drawHud()
-  const { models, skipped } = (assets.found ??= await findModels(BRC420_SOURCES))
-  if (run !== assets.run) return
-  if (!models.length) {
-    const unread = skipped.unread === BRC420_SOURCES.length
-    if (unread) assets.found = null // ask again next time
-    status.assets = unread ? 'assets: the BRC-420 sources could not be read from chain' : `assets: none of the ${BRC420_SOURCES.length} listed BRC-420 sources is a glTF model`
-    return (S.assets = 0), controls?.refresh()
-  }
-
-  // the parcels nearest the middle, where you start, shared out among the models
-  const parcels = layout.slots
-    .map((slot, i) => ({ i, span: slot.size * district.cell, far: district.slotTop(i, spot).setY(0).length() }))
-    .sort((a, b) => a.far - b.far)
-    .slice(0, n)
-  const wanted = models.slice(0, parcels.length)
+function showModels() {
+  const t = models.tally
+  status.assets =
+    `3D models: ${models.placed.length} on parcels, ${(models.bytes / 1e6).toFixed(1)} MB` +
+    (t ? ` · ${t.models} found (${t.checked}/${t.total} sources checked` + (t.unread ? `, ${t.unread} unread` : '') + ')' : '') +
+    (models.failed ? ` · ${models.failed} would not load` : '') +
+    (models.tooBig ? ` · ${models.tooBig} too big` : '')
+}
+/** Load and stand models, one at a time, until there are as many as asked for. */
+async function placeModels() {
+  if (models.busy) return
+  models.busy = true
   const box = new THREE.Box3()
-  let bytes = 0
-  let failed = 0
-  const report = (loading) =>
-    (status.assets =
-      `assets: ${assets.placed.length} parcels with a BRC-420 model · ${wanted.length - failed} models, ${(bytes / 1e6).toFixed(1)} MB from chain` +
-      (loading ? ` · loading ${loading}` : '') +
-      (failed ? ` · ${failed} did not load` : '') +
-      (skipped.notModel ? ` · ${skipped.notModel} of ${BRC420_SOURCES.length} listed sources are not models` : ''))
-
-  // one model at a time: each is a large read
-  for (let m = 0; m < wanted.length; m++) {
-    const model = wanted[m]
-    report(model.name)
-    drawHud()
-    let scene = assets.loaded.get(model.id)
+  while (models.placed.length < Math.min(S.assets, byDistance.length) && models.next < models.known.length) {
+    const from = models.next++
+    const found = models.known[from]
     try {
-      scene ??= (await loadGLTF('/content/' + model.id)).scene
-    } catch {
-      failed++
-      continue
-    }
-    if (run !== assets.run) return
-    assets.loaded.set(model.id, scene)
-    bytes += model.bytes
-    box.setFromObject(scene)
-    // this model on every parcel that falls to it, a third of the parcel wide so there is room to walk
-    for (let p = m; p < parcels.length; p += wanted.length) {
-      const { i, span } = parcels[p]
+      const bytes = found.bytes ?? (await ord.inscription(found.model)).content_length
+      if (bytes > 8_000_000) {
+        models.tooBig++
+        continue
+      }
+      const gltf = await loadGLTF('/content/' + found.model)
+      await avatars.dressModel(gltf, found.textures)
+      if (models.placed.length >= S.assets) break // turned down while this one was loading
+      const { i, span } = byDistance[models.placed.length]
+      box.setFromObject(gltf.scene)
+      // a third of the parcel wide, so there is room to walk round it
       const fit = fitToParcel(box.min, box.max, span * 0.3, span * 0.6)
-      const inner = new THREE.Group().add(scene.clone(true))
+      const inner = new THREE.Group().add(gltf.scene)
       inner.scale.setScalar(fit.scale)
       inner.position.set(fit.x, fit.y, fit.z)
       const holder = new THREE.Group().add(inner)
       holder.position.copy(district.slotTop(i, spot)).y += 0.01 // clear of the roof it stands on
       root.add(holder)
+      holder.userData.from = from
+      holder.userData.place = { id: `model-${i}`, name: `the ${(found.name || 'model').slice(0, 30)} on parcel ${layout.slots[i].parcelNumber}`, x: holder.position.x + span * 0.2, z: holder.position.z }
+      places.push(holder.userData.place) // somewhere for avatars to discover, beside the model
       if (solid) holder.userData.unblock = block(holder)
-      assets.placed.push(holder)
-      // somewhere for avatars to discover, beside the model, not inside it
-      places.push({ id: `model-${i}`, name: `the ${model.name} on parcel ${layout.slots[i].parcelNumber}`, x: holder.position.x + span * 0.2, z: holder.position.z })
+      models.placed.push(holder)
+      models.bytes += bytes
+    } catch (err) {
+      models.failed++
+      avatars.problems.set('model ' + found.model.slice(0, 8) + '…', err.message)
     }
+    showModels()
   }
-  report()
+  models.busy = false
+}
+function setAssets(n) {
+  // fewer: the furthest out are taken away, and can come back
+  for (const holder of models.placed.splice(n)) {
+    root.remove(holder)
+    holder.userData.unblock?.()
+    places.splice(places.indexOf(holder.userData.place), 1)
+    models.next = Math.min(models.next, holder.userData.from)
+  }
+  if (n && !models.started) {
+    models.started = true
+    discoverModels(BRC420_SOURCES, {
+      onModel: (found) => (models.known.push(found), placeModels()),
+      onAvatar: (found) => addType({ key: 1000 + found.index, name: found.name || 'Avatar', source: found.source, model: found.model, textures: found.textures }),
+      onProgress: (tally) => (models.tally = tally),
+    })
+  }
+  showModels()
+  placeModels()
 }
 
 // ---- wallet, ownership, names ---------------------------------------------------
@@ -593,10 +620,10 @@ const controls = await createControls($('panel'), libs.lilGui, remember)
   sim.choice('Network', S, 'net', ['LumaMesh', 'simulated'], async () => (await stopSociety(), setPopulation(S.avatars)))
   sim.action('Spawn all avatar types', spawnAllTypes)
   const world = controls.folder('Stress and world', false)
-  world.choice('Bots', S, 'crowd', [0, 200, 1000, 2000], setCrowd)
+  world.choice('Bots', S, 'crowd', [0, 200, 1000, 2000, 5000], setCrowd)
   world.choice('Physics balls', S, 'balls', [0, 200, 1000], setBalls)
   world.choice('Boxes', S, 'boxes', [0, 20000, 100000], setBoxes)
-  world.choice('BRC-420 models', S, 'assets', [0, 10, 50, 200], setAssets)
+  world.choice('3D models', S, 'assets', [0, 24, 100, 400, 2000], setAssets)
   world.choice('Renderer', S, 'gpu', ['webgl', 'webgpu'], useRenderer)
   world.choice('Your speed m/s', S, 'speed', [8, 40, 200])
   controls.folder('Wallet', false).action('Connect wallet', wallet)
@@ -604,7 +631,7 @@ const controls = await createControls($('panel'), libs.lilGui, remember)
 
 setBoxes(S.boxes)
 setCrowd(S.crowd)
-setAssets(S.assets).then(drawHud)
+setAssets(S.assets)
 setPopulation(S.avatars)
 
 // ---- loop -----------------------------------------------------------------------
@@ -669,6 +696,7 @@ function frame(alpha, dt) {
 
   if (crowd) {
     let i = 0
+    crowd.look?.begin()
     for (const peer of crowd.room.peers.values()) {
       const s = peer.sample()
       if (!s) {
@@ -676,11 +704,18 @@ function frame(alpha, dt) {
         crowd.mesh.setMatrixAt(i++, matrix.makeTranslation(0, -1000, 0))
         continue
       }
+      const ground = district.heightAt(s.x, s.z)
+      // it faces the way it last moved
+      const o = i * 3
+      if (Math.abs(s.x - crowd.was[o]) + Math.abs(s.z - crowd.was[o + 1]) > 0.05) (crowd.was[o + 2] = Math.atan2(s.x - crowd.was[o], s.z - crowd.was[o + 1])), (crowd.was[o] = s.x), (crowd.was[o + 1] = s.z)
       // walked into: it squashes and hops
       if (crowd.pop[i] <= 0 && Math.abs(s.x - me.x) < 0.6 && Math.abs(s.z - me.z) < 0.6) (crowd.pop[i] = 0.5), bump(s.x, s.z, me.avatar)
       const k = crowd.pop[i] > 0 ? Math.sin((Math.max((crowd.pop[i] -= dt), 0) / 0.5) * Math.PI) : 0
-      crowd.mesh.setMatrixAt(i++, matrix.makeScale(1 + 0.45 * k, 1 - 0.35 * k, 1 + 0.45 * k).setPosition(s.x, district.heightAt(s.x, s.z) + 0.7 * k, s.z))
+      // near you it is an Alex; further off, or once the Alexes are used up, a capsule
+      if (crowd.look && Math.abs(s.x - me.x) < 80 && Math.abs(s.z - me.z) < 80 && crowd.look.put(i, s.x, ground + 0.7 * k, s.z, crowd.was[o + 2])) crowd.mesh.setMatrixAt(i++, matrix.makeTranslation(0, -1000, 0))
+      else crowd.mesh.setMatrixAt(i++, matrix.makeScale(1 + 0.45 * k, 1 - 0.35 * k, 1 + 0.45 * k).setPosition(s.x, ground + 0.7 * k, s.z))
     }
+    crowd.look?.end()
     crowd.mesh.instanceMatrix.needsUpdate = true
   }
   if (balls) {
@@ -715,16 +750,16 @@ function frame(alpha, dt) {
   if (now - since < 1000) return
   const secs = (now - since) / 1000
   // drawing and network are measured apart: frames and frame time here, messages and thinking time below
-  status.perf = ` · ${Math.round(frames / secs)} fps · ${drawn.calls} draw calls · ${drawn.triangles.toLocaleString()} triangles · page code ${(frameMs / frames).toFixed(1)} ms a frame`
+  status.perf = ` · ${Math.round(frames / secs)} fps · ${drawn.calls} draws · ${short(drawn.triangles)} triangles · code ${(frameMs / frames).toFixed(1)} ms`
   if (society) {
     const t = society.traffic
     status.net =
       `network: ${S.net === 'simulated' ? 'SIMULATED mesh' : 'Lumamesh'} · ${society.agents.length} avatars${society.running ? '' : ' (paused)'} · ` +
-      `${Math.round(t.rate.state)} state + ${t.rate.chat.toFixed(1)} talk /s · ${(t.rate.bytes / 1024).toFixed(1)} KB/s · ${t.dropped} refused · thinking ${t.ms.toFixed(1)} ms/s`
+      `${Math.round(t.rate.state)} state + ${t.rate.chat.toFixed(1)} talk /s · ${t.dropped} refused · thinking ${t.ms.toFixed(1)} ms/s · ${avatars.types.size} avatar types (${found.checked}/${found.total} checked)`
     // anything that is not as it should be, said once, plainly
     status.note = [
-      status.netNote && `${status.netNote} the society runs on the simulated mesh`,
-      `avatar types: ${avatars.types.size} found, ${found.checked} of ${found.total} candidates checked` + (found.unread ? `, ${found.unread} unread` : '') + ` · ${avatars.stats.models} models and ${avatars.stats.images} textures loaded`,
+      status.netNote && `${status.netNote} running on the simulated mesh`,
+      found.unread && `${found.unread} avatar candidates could not be read from chain`,
       // anything that would not load, with the loader's own reason, so a screenshot says what went wrong
       ...[...avatars.problems].slice(0, 3).map(([what, reason]) => `could not load ${what}: ${reason}`.slice(0, 150)),
       S.mind === MINDS[2] && !globalThis.NEXUS_LLM && 'no language model is set, so avatars use their own minds',
@@ -734,10 +769,10 @@ function frame(alpha, dt) {
   }
   if (crowd) {
     const got = crowd.sim.counters.deliveries
-    status.crowd = `${crowd.about} · ${Math.round((got - crowd.last) / secs).toLocaleString()} packets in /s`
+    status.crowd = `${crowd.about} · ${short((got - crowd.last) / secs)} packets /s`
     crowd.last = got
   }
-  if (solid) status.physics = 'physics: solid (Rapier)' + (balls ? ` · ${balls.n} balls` : '') + (bumps ? ` · ${bumps} collisions` : '')
+  if (solid) status.physics = 'physics: solid' + (balls ? ` · ${balls.n} balls` : '') + (bumps ? ` · ${bumps} collisions` : '')
   frames = 0
   frameMs = 0
   since = now

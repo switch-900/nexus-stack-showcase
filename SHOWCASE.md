@@ -54,11 +54,17 @@ The society has a room of its own, named with a code kept in the address (`?lab=
 - **Flooding.** The three limits above bound what a society sends. Your own typing is limited to a line every 1.5 seconds.
 - **Not confidential.** As the stack uses it, Lumamesh gives rooms, not private lines between two members of one. A "private" conversation here is addressed to its members and ignored by everyone else, but it travels as a room broadcast.
 
-## The BRC-420 models
+## The BRC-420 3D models
 
-A BRC-420 deploy names a source inscription, which is the asset itself; a mint is only a token pointing at it. The showcase draws the source, from `/content/<source id>`, and never a deploy or a mint.
+A BRC-420 deploy names a source inscription, which is the asset itself; a mint is only a token pointing at it. The showcase works with sources and never draws a deploy or a mint.
 
-`src/brc420.js` lists 48 sources taken from the BitmapIndexer's `brc420/deploys.json`, chosen by name. A name does not say what a source is, and many are web pages or images, so the page reads each source's content type from chain and keeps only glTF / GLB files of 4 MB or less. The HUD says how many it found, how many megabytes it read, and how many listed sources were not models. Each model is scaled to stand inside its parcel.
+`src/brc420.js` lists every source in the BitmapIndexer's `brc420/deploys.json` (1,604 of them, most-minted first). The page reads them from chain in the background, a few at a time. A source that is a GLB file is a model. A source that is a `<metaverse>` document names a GLB and a texture for each of its materials; if it says it is an avatar it becomes an avatar type, otherwise it is a model. Anything else is left alone. Each model found is stood on the next parcel out from the middle, scaled to a third of the parcel so there is room to walk round it, and is solid. **3D models** in the menu sets how many: 24 to start with, up to 2,000. Models over 8 MB are skipped.
+
+The list is what makes the build about 79 KB after brotli rather than 30 KB: each id is 32 bytes that cannot be compressed.
+
+## Thousands of Alexes
+
+**Bots** in the menu adds up to 5,000 simulated players. Up to 1,000 of those nearest you are drawn as the Alex model, in up to eight of the skins found so far; the rest are capsules. They are instanced: every part of the model is drawn once for all of them, which is what lets there be thousands, and it means they stand in the model's rest pose with no skeleton each. They wander and send their positions over the simulated mesh. They do not think or talk: the avatars with minds are the society above, 16 a page on Lumamesh, because each of those holds real connections.
 
 ## What is simulated
 

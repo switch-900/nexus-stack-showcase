@@ -137,6 +137,14 @@ function label() {
   return { sprite, draw, texture }
 }
 
+/** A model's materials, in the order its file lists them: the order a document gives textures in. */
+function materialsOf(gltf) {
+  const found = new Set()
+  gltf.scene.traverse((node) => node.isMesh && [].concat(node.material).forEach((m) => found.add(m)))
+  const place = (m) => gltf.parser?.associations?.get(m)?.materials ?? 1e9
+  return [...found].sort((a, b) => place(a) - place(b))
+}
+
 export function createAvatars({ scene, loadGLTF, heightAt }) {
   const list = new Map() // id -> avatar
   const types = new Map([[0, { key: 0, name: 'Alex', source: ALEX_MODEL, model: ALEX_MODEL, textures: [], fill: ALEX_SKIN }]])
@@ -156,13 +164,8 @@ export function createAvatars({ scene, loadGLTF, heightAt }) {
           .then((gltf) => {
             const box = new THREE.Box3().setFromObject(gltf.scene)
             const scale = TALL / (box.max.y - box.min.y || 1)
-            // the model's materials, in the order the file lists them: that is the order textures are given in
-            const found = new Set()
-            gltf.scene.traverse((node) => node.isMesh && [].concat(node.material).forEach((m) => found.add(m)))
-            const place = (m) => gltf.parser?.associations?.get(m)?.materials ?? 1e9
-            const materials = [...found].sort((a, b) => place(a) - place(b))
             stats.models++
-            return { scene: gltf.scene, clips: gltf.animations || [], scale, lift: -box.min.y * scale, materials }
+            return { scene: gltf.scene, clips: gltf.animations || [], scale, lift: -box.min.y * scale, materials: materialsOf(gltf) }
           })
           .catch((err) => (problems.set('model ' + id.slice(0, 8) + '…', err.message), null)),
       )
@@ -214,6 +217,79 @@ export function createAvatars({ scene, loadGLTF, heightAt }) {
     stats,
     /** Read the Alex model now, so the first avatars do not wait. Resolves either way. */
     loadBase: () => model(ALEX_MODEL),
+
+    /** Put a document's textures on a freshly loaded model's own materials, in order. */
+    async dressModel(gltf, textures) {
+      if (!textures.length) return
+      const loaded = await Promise.all(textures.map((t) => image(t.id)))
+      materialsOf(gltf).forEach((material, i) => {
+        const texture = loaded.length === 1 ? loaded[0] : loaded[i]
+        if (!texture) return
+        material.map = texture
+        if (/opacity/.test((textures.length === 1 ? textures[0] : textures[i]).props)) (material.alphaTest = 0.5), (material.transparent = false)
+        material.needsUpdate = true
+      })
+    },
+
+    /**
+     * Thousands of Alexes: every part of the model drawn once for all of them, in the
+     * skins of the given types. They stand in the model's rest pose, with no skeleton
+     * each, which is what lets there be thousands. Null if the model cannot be read.
+     *
+     *   const crowd = await avatars.crowd(1000, [0, 3, 7])
+     *   crowd.begin(); crowd.put(i, x, y, z, heading); ...; crowd.end()
+     */
+    async crowd(capacity, keys) {
+      const base = await model(ALEX_MODEL)
+      if (!base) return null
+      base.scene.updateMatrixWorld(true)
+      const fit = new THREE.Matrix4().makeScale(base.scale, base.scale, base.scale).setPosition(0, base.lift, 0)
+      const parts = []
+      base.scene.traverse((node) => node.isMesh && parts.push({ geometry: node.geometry, material: node.material, matrix: fit.clone().multiply(node.matrixWorld) }))
+      const each = Math.ceil(capacity / keys.length)
+      const away = new THREE.Matrix4().makeTranslation(0, -1000, 0)
+      const groups = []
+      for (const key of keys) {
+        const worn = await clothes(types.get(key) || types.get(0), base)
+        const meshes = parts.map((part) => {
+          const material = Array.isArray(part.material) ? part.material.map((m) => worn.get(m) || m) : worn.get(part.material) || part.material
+          const mesh = new THREE.InstancedMesh(part.geometry, material, each)
+          mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage)
+          mesh.frustumCulled = false
+          for (let i = 0; i < each; i++) mesh.setMatrixAt(i, away)
+          scene.add(mesh)
+          return mesh
+        })
+        groups.push({ meshes, used: 0, was: 0 })
+      }
+      const at = new THREE.Matrix4()
+      const m = new THREE.Matrix4()
+      return {
+        triangles: parts.reduce((sum, part) => sum + (part.geometry.index?.count ?? part.geometry.attributes.position.count) / 3, 0),
+        begin() {
+          for (const group of groups) (group.was = group.used), (group.used = 0)
+        },
+        /** Stand one of the crowd somewhere. False when its share of the copies is used up. */
+        put(i, x, y, z, heading) {
+          const group = groups[i % groups.length]
+          if (group.used >= each) return false
+          at.makeRotationY(heading).setPosition(x, y, z)
+          group.meshes.forEach((mesh, p) => mesh.setMatrixAt(group.used, m.multiplyMatrices(at, parts[p].matrix)))
+          group.used++
+          return true
+        },
+        end() {
+          for (const group of groups)
+            for (const mesh of group.meshes) {
+              for (let i = group.used; i < group.was; i++) mesh.setMatrixAt(i, away) // those no longer near
+              mesh.instanceMatrix.needsUpdate = true
+            }
+        },
+        remove() {
+          for (const group of groups) for (const mesh of group.meshes) (scene.remove(mesh), mesh.dispose())
+        },
+      }
+    },
 
     add(id, { name, kind = 0 }) {
       const group = new THREE.Group()
