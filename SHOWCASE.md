@@ -39,6 +39,19 @@ This is the `record` branch: the showcase with a recorder, for making videos of 
 | File | MP4 where the browser can make one (Safari, recent Chrome), WebM otherwise; `nexus-stack-showcase-<bitmap>-<date>-<time>` |
 
 The browser does the encoding (`MediaRecorder`), in `src/record.js`. A long recording is held in memory until it is saved: a minute is about 60 MB at most. To bring the branch up to date with the showcase: `git checkout record && git merge main`.
+## Search
+
+**Search**, under the Menu button, takes a bitmap number, a 0NS name or an inscription id (`src/search.js`). `?find=` in the address does the same when the page opens.
+
+| You type | What happens |
+|---|---|
+| `840000` or `840000.bitmap` | You go to that district: the page starts again there, with your other settings kept |
+| An inscription id | It is read from chain. A 3D model, an image, a video or sound is stood on the parcel you are on, in place of what was there, and you are stepped back to the parcel's edge to look at it. A bitmap inscription takes you to its district |
+| `alice.0ns` | The name is looked up, and what it points at is treated as an inscription id. You are told who holds it |
+
+Nothing found is ever run. An inscription that is a page or a script is named, with its type and a link that opens it on its own; it is not loaded into this page. "Not registered" and "0NS could not be reached" are told apart, because the registry is read through a relay.
+
+Going to another district starts the page again. An inscription is simply opened with another address. The test page has no address of its own (it is handed to ordinals.com in `window.name`), so it hands itself over again the same way first.
 
 ## The show
 

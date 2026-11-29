@@ -36,6 +36,21 @@ jobs:
       # button; and at inscribe.html the page listing what would be inscribed
       - run: mkdir -p _site/build && cp tools/launcher.html _site/index.html && cp dist/test.html _site/build/index.html && cp dist/inscribe.html _site/inscribe.html
 
+      # The "record" branch is the same page with a record button, for making videos of it.
+      # If the branch is there it is published beside the test page, at /record/. It is never
+      # what gets inscribed, and if it will not build the test page is published without it.
+      - name: the record branch, at /record/
+        continue-on-error: true
+        run: |
+          git fetch --depth 1 origin record || exit 0
+          git worktree add ../record FETCH_HEAD
+          cd ../record
+          npm ci
+          npm run build:inscribe -- --no-open
+          mkdir -p "$GITHUB_WORKSPACE/_site/record/build"
+          cp tools/launcher.html "$GITHUB_WORKSPACE/_site/record/index.html"
+          cp dist/test.html "$GITHUB_WORKSPACE/_site/record/build/index.html"
+
       - uses: actions/upload-pages-artifact@v3
         with:
           path: _site

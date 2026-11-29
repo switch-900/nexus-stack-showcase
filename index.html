@@ -19,8 +19,14 @@ button{font:inherit;color:inherit}
 #rec.on{background:#d92d2d;border-color:#d92d2d;font-weight:600}
 #saved{top:96px;background:#f7931a;color:#14100a;border:0;font-weight:600}
 #saved[hidden]{display:none}
+#look{position:fixed;right:12px;top:54px;background:#0b1020cc;border:1px solid #ffffff2e;border-radius:999px;padding:8px 14px;backdrop-filter:blur(8px)}
+#find{display:flex;gap:6px}
+#find input{flex:1;min-width:0;font:inherit;color:#e8ecf4;background:#ffffff12;border:1px solid #ffffff24;border-radius:8px;padding:9px 8px;-webkit-user-select:text;user-select:text}
+#find button{padding:8px 14px;background:#f7931a;color:#14100a;font-weight:600;border:0;border-radius:10px}
+#found{font-size:12px;line-height:1.45;margin:6px 2px 0;opacity:.9;overflow-wrap:anywhere}
+#found a{color:#f7931a}
 #menu{position:fixed;right:12px;top:10px;background:#0b1020cc;border:1px solid #ffffff2e;border-radius:999px;padding:9px 16px;backdrop-filter:blur(8px)}
-#drawer{position:fixed;right:12px;top:58px;width:min(340px,calc(100vw - 24px));max-height:calc(100vh - 74px);overflow:hidden auto;z-index:2;touch-action:pan-y;background:#0b1020e8;border:1px solid #ffffff24;border-radius:16px;padding:12px;box-sizing:border-box;backdrop-filter:blur(10px);box-shadow:0 12px 40px #0009}
+#drawer{position:fixed;right:12px;top:98px;width:min(340px,calc(100vw - 24px));max-height:calc(100vh - 114px);overflow:hidden auto;z-index:2;touch-action:pan-y;background:#0b1020e8;border:1px solid #ffffff24;border-radius:16px;padding:12px;box-sizing:border-box;backdrop-filter:blur(10px);box-shadow:0 12px 40px #0009}
 #drawer *{box-sizing:border-box;max-width:100%}
 #drawer[hidden],#inspect[hidden],#stick[hidden],#caption[hidden]{display:none}
 #drawer h2{margin:14px 2px 6px;font-size:11px;font-weight:600;letter-spacing:.08em;text-transform:uppercase;opacity:.55}
@@ -63,9 +69,13 @@ body.show #stick,body.show #nexus-inscribe{display:none!important}
 <button id="explore">Explore</button>
 <button id="rec">● Rec</button>
 <button id="saved" hidden></button>
+<button id="look">Search</button>
 <a id="built" target="_blank" rel="noopener"><b>Built with Nexus Stack</b><u></u></a>
 <div id="drawer" hidden>
 <div id="inspect" hidden></div>
+<h2>Search</h2>
+<form id="find"><input id="q" maxlength="80" placeholder="840000 · name.0ns · inscription id" autocomplete="off" autocapitalize="off" spellcheck="false"><button>Go</button></form>
+<div id="found"></div>
 <h2>The show</h2>
 <div id="acts"></div>
 <h2>Controls</h2>

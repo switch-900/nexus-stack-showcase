@@ -40,6 +40,7 @@ export function mixItems(items, skip = []) {
  *   items.itemOf(i)               the item parcel i has, loaded or not
  *   items.near(x, z, n)           call now and then: keeps the n nearest parcels loaded
  *   items.on(i)                   the loaded thing on parcel i, or undefined
+ *   items.set(i, item)            put an item of your own on parcel i
  *   items.things()                everything loaded
  */
 export function createParcelItems({ spots, mixed, load, start = -1, atOnce = 2, slack = 1.5 }) {
@@ -55,7 +56,15 @@ export function createParcelItems({ spots, mixed, load, start = -1, atOnce = 2, 
   const items = { loading: 0, loaded: 0, failed: 0, bytes: 0, problems: new Map() }
   let want = []
 
-  items.itemOf = (i) => (mixed.length && i >= 0 && i < spots.length ? mixed[rank[i] % mixed.length] : undefined)
+  const chosen = new Map() // parcel index -> an item put there by hand, in place of the one from the list
+  items.itemOf = (i) => chosen.get(i) ?? (mixed.length && i >= 0 && i < spots.length ? mixed[rank[i] % mixed.length] : undefined)
+  /** Put `item` on parcel i in place of what it had. It is loaded the next time near() is called. */
+  items.set = (i, item) => {
+    if (i < 0 || i >= spots.length) return false
+    chosen.set(i, item)
+    if (held.has(i)) drop(i)
+    return true
+  }
   items.on = (i) => held.get(i)?.thing
   items.things = () => [...held.values()].map((h) => h.thing).filter(Boolean)
 

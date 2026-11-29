@@ -22,7 +22,7 @@
 // runs them (src/agents/) imports none of that.
 
 import * as THREE from 'three'
-import { createEngine, ord, loadDistrict, buildDistrict, joinRoom, loadRapier, loadGLTF, ownsBitmap, connectWallet, onAccount, myNames, libs } from './stack/index.js'
+import { createEngine, ord, loadDistrict, buildDistrict, joinRoom, loadRapier, loadGLTF, ownsBitmap, connectWallet, onAccount, myNames, resolveName, libs } from './stack/index.js'
 import { BRC420_SOURCES, discoverModels, fitToParcel } from './brc420.js'
 import { ITEMS } from './items.js'
 import { mixItems, createParcelItems, createParcelSound } from './parcels.js'
@@ -38,8 +38,11 @@ import { createWeather } from './weather.js'
 import { createShow } from './show.js'
 import { createMusic } from './music.js'
 import { createRecorder, clockText } from './record.js'
+import { createSearch } from './search.js'
 import { GAME } from './config.js'
 
+// this page's own text, before anything here has touched it: what a move to another district starts again from
+const pageSource = '<!doctype html>' + document.documentElement.outerHTML
 const params = new URLSearchParams(location.search)
 const num = (key, fallback) => (params.has(key) && Number.isFinite(Number(params.get(key))) ? Math.max(0, Number(params.get(key))) : fallback)
 const bitmapNumber = Number(params.get('bitmap') ?? GAME.bitmap)
@@ -873,6 +876,63 @@ $('copy').onclick = () =>
       () => ($('copy').textContent = 'Copied'),
       () => ($('copy').textContent = 'Could not copy here: press and hold the link'),
     )
+// ---- search: a bitmap number, a 0NS name or an inscription id ------------------------------
+// A bitmap takes you to that district. A name or an inscription that is a model, an
+// image, a video or sound is stood on the parcel you are on, in place of what was there.
+// A page or a script is only named, with a link to open it: nothing found is run here.
+
+/**
+ * Start again in another district. An inscription is simply opened again with another
+ * address. A test page has no address of its own: it was handed over in window.name, so
+ * it is handed over again the same way before the address changes.
+ */
+function travel(number) {
+  const to = new URLSearchParams(location.search)
+  to.set('bitmap', number)
+  to.delete('find')
+  if (ord.selfId() === null) window.name = JSON.stringify({ type: 'ordinal-window-name-render', html: pageSource })
+  location.replace(location.pathname + '?' + to)
+}
+/** Stand a found item on the parcel you are on, and step back to its edge to look at it. */
+function placeFound(item) {
+  if (show.running) stopShow()
+  const i = district.slotAt(me.x, me.z)
+  if (!items.set(i, item)) return 'but you are off the district, so there is no parcel to put it on'
+  const top = district.slotTop(i, new THREE.Vector3())
+  const span = layout.slots[i].size * district.cell
+  me.x = top.x
+  me.z = top.z + span * 0.42
+  me.body?.place(me.x, me.z)
+  me.lift = 0
+  if (S.assets === 0) S.assets = 24 // with parcel items turned off there would be nothing to see
+  nearItems()
+  return `now on parcel ${layout.slots[i].parcelNumber}, where you stand`
+}
+const search = createSearch({
+  bitmap: bitmapNumber,
+  info: (id) => ord.inscription(id),
+  read: async (id) => (await fetch('/content/' + id)).text(),
+  resolve: resolveName,
+  travel,
+  place: placeFound,
+})
+async function find(text) {
+  $('found').textContent = 'looking…'
+  const result = await search.find(text).catch((err) => ({ ok: false, message: 'the search failed: ' + err.message }))
+  $('found').textContent = result.message
+  // a link to what could not be shown here; the id is checked hex, and it opens on its own, away from this page
+  if (result.open) $('found').append(' · ', Object.assign(document.createElement('a'), { href: result.open, target: '_blank', rel: 'noopener noreferrer', textContent: 'open it' }))
+}
+$('find').onsubmit = (event) => {
+  event.preventDefault()
+  $('q').blur()
+  find($('q').value)
+}
+$('look').onclick = () => (openMenu(true), $('drawer').scrollTo(0, 0), $('q').focus())
+// typing in a box is not walking
+for (const box of [$('q'), $('words')]) for (const type of ['keydown', 'keyup']) box.addEventListener(type, (event) => event.stopPropagation())
+if (params.get('find')) (($('q').value = params.get('find')), find(params.get('find')))
+
 // one button, always on screen: leave the show and walk the district as your avatar, or go back to the show
 $('explore').onclick = () => (show.running ? (stopShow(), openMenu(false)) : playShow())
 drawActs()
