@@ -111,6 +111,22 @@ test('the nearest parcels are loaded, and the ones left behind are let go', asyn
   assert.equal(items.failed, 0)
 })
 
+test('an item of your own can be put on a parcel in place of what it had', async () => {
+  const { items, made, removed } = world()
+  items.near(0, 0, 2)
+  await settle()
+  const mine = { id: 'mine', name: 'Mine', bytes: 500, kind: 'audio' }
+  assert.equal(items.set(1, mine), true)
+  assert.deepEqual(removed, [1]) // what stood there goes
+  assert.equal(items.itemOf(1), mine)
+  items.near(0, 0, 2)
+  await settle()
+  assert.equal(items.on(1).item, mine)
+  assert.deepEqual(made, [0, 1, 1])
+  assert.equal(items.bytes, 1500)
+  assert.equal(items.set(-1, mine), false) // off the district
+})
+
 test('an item still loading when you leave is taken away when it arrives', async () => {
   const removed = []
   let arrive

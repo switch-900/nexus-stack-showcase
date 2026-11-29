@@ -26,6 +26,20 @@ Every setting changes in place, without reloading the page, and is kept in the a
 
 The page says what it is built with: **Built with Nexus Stack** and the repository's address are at the top of the screen all the time, and **Build your own** in the menu has the link with a button to copy it. The address is `repo` in `src/config.js`. Inside a marketplace's preview frame a link cannot open, which is why the address is also there to read.
 
+## Search
+
+**Search**, under the Menu button, takes a bitmap number, a 0NS name or an inscription id (`src/search.js`). `?find=` in the address does the same when the page opens.
+
+| You type | What happens |
+|---|---|
+| `840000` or `840000.bitmap` | You go to that district: the page starts again there, with your other settings kept |
+| An inscription id | It is read from chain. A 3D model, an image, a video or sound is stood on the parcel you are on, in place of what was there, and you are stepped back to the parcel's edge to look at it. A bitmap inscription takes you to its district |
+| `alice.0ns` | The name is looked up, and what it points at is treated as an inscription id. You are told who holds it |
+
+Nothing found is ever run. An inscription that is a page or a script is named, with its type and a link that opens it on its own; it is not loaded into this page. "Not registered" and "0NS could not be reached" are told apart, because the registry is read through a relay.
+
+Going to another district starts the page again. An inscription is simply opened with another address. The test page has no address of its own (it is handed to ordinals.com in `window.name`), so it hands itself over again the same way first.
+
 ## The show
 
 The show plays by itself when the page opens: eight acts, about two minutes, then round again. It is silent until the first press anywhere, because a browser only allows sound after one. While it plays the screen is the show's: the joystick is hidden, and on the test page so is the Ready to inscribe button with its fee notice; both come back when the show stops. The menu lists the acts, with the one playing marked and a bar for how far through it is; tap an act to jump to it, or **Stop the show** to walk about yourself. Stopping it, or `?show=0` in the address, keeps it off.
